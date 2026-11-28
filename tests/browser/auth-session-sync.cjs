@@ -123,8 +123,12 @@ async function wire(ctx) {
       return json(200, single ? r[0] ?? null : r)
     }
     if (m === 'GET' || m === 'HEAD') {
-      // Row ownership, as the policies enforce it.
-      if (p.endsWith('/profiles')) return answer(Object.values(PEOPLE).map(profileOf))
+      // Row ownership, as the policies enforce it. `profiles` is owner-only:
+      // select_own_profile is `auth.uid() = id`, and the public read policy was
+      // dropped in 20260919130000_revoke_public_profile_read.sql, so another
+      // person's row comes back empty however the request is filtered. Cross-user
+      // profile reads go through get_public_profiles, which is stubbed below.
+      if (p.endsWith('/profiles')) return answer(caller ? [profileOf(caller)] : [])
       if (p.endsWith('/user_accounts')) return answer(!caller ? [] : caller.type === 'platform_admin' ? Object.values(PEOPLE).map(accountOf) : [accountOf(caller)])
       if (p.endsWith('/notifications')) {
         return answer(caller ? [{ id: 'n-' + caller.id, user_id: caller.id, type: 'system', title: caller.secret, message: 'Only for ' + caller.name, link: '', read: false, created_at: '2026-11-01T00:00:00Z' }] : [])
@@ -256,9 +260,13 @@ function rec(group, name, pass, detail = '') {
     }
     return seen
   }
-  // Requests that asked for one person's own rows while carrying another's token.
+  // Requests that asked for one person's own rows while carrying another's
+  // token. `profiles` is included: it is owner-only, so asking for someone
+  // else's id under this token is exactly the mistake to catch.
+  // get_public_profiles stays out — it takes other people's ids by design, and
+  // returns only the public columns.
   const crossed = (page) => log.reads.filter((r) => r.page === page && r.caller &&
-    Object.values(PEOPLE).some((p) => p.id !== r.caller && r.q.includes(p.id)) && !r.path.startsWith('rpc/get_public_profiles') && r.path !== 'profiles')
+    Object.values(PEOPLE).some((p) => p.id !== r.caller && r.q.includes(p.id)) && !r.path.startsWith('rpc/get_public_profiles'))
   const startEditing = async (page) => { await page.getByRole('button', { name: /Edit profile/ }).first().click(); await page.fill('#job_title', 'Typed but not saved') }
   const signedOutView = async (page) => { const t = await body(page); return page.url().includes('/login') && Object.values(PEOPLE).every((p) => !t.includes(p.name) && !t.includes(p.secret)) }
 
@@ -444,6 +452,47 @@ function rec(group, name, pass, detail = '') {
     const seen2 = await becomes(t2, 'kojo')
     rec('regression', '...and the other tab follows', seen2.join() === 'kojo', `${t2.url()} ${seen2.join()}`)
     if (process.env.DEBUG_SYNC) console.log(JSON.stringify(log.reads.filter((r) => r.page === t2).map((r) => [r.path, r.caller && byId(r.caller).email, r.q.slice(0, 60)]), null, 0))
+    await ctx.close()
+  }
+
+  // ---- 9. a password-recovery grant relayed from another tab ------------------------
+  // A recovery grant is a session but not a sign-in, and App treats it as signed
+  // out, so `/` renders the marketing page for it. A tab that follows a relayed
+  // PASSWORD_RECOVERY must therefore land on the reset screen, not on `/`.
+  {
+    reset()
+    const ctx = await profile(PEOPLE.abena)
+    const t1 = await tab(ctx, '/dashboard')
+    const t2 = await tab(ctx, '/dashboard')
+    rec('recovery', 'a tab is signed in as the first person', (await whoShows(t1)).join() === 'abena')
+    // Exactly what supabase-js does in the tab that opens a reset link: it saves
+    // the recovery session, then relays PASSWORD_RECOVERY over the same
+    // BroadcastChannel it uses for a sign-in. The relayed message and this tab's
+    // own `storage` event race, and either order must end in the same place.
+    await t2.evaluate(([key, sess]) => {
+      localStorage.setItem(key, JSON.stringify(sess))
+      new BroadcastChannel(key).postMessage({ event: 'PASSWORD_RECOVERY', session: sess })
+    }, [STORAGE_KEY, sessionFor(PEOPLE.kojo)])
+    await t1.waitForURL(/\/reset-password/, { timeout: 6000 }).catch(() => {})
+    await settle(t1, 500)
+    rec('recovery', 'the other tab opens the reset screen, not the marketing page', new URL(t1.url()).pathname === '/reset-password', t1.url())
+    rec('recovery', '...and the reset form is really on it', (await body(t1)).includes('Set a new password') && (await t1.locator('#password').count()) === 1, (await body(t1)).slice(0, 120))
+    const after = await body(t1)
+    rec('recovery', '...with nothing of the person who was signed in', !after.includes(PEOPLE.abena.name) && !after.includes(PEOPLE.abena.secret))
+    rec('recovery', '...and no screen showed two people at once', (await mixed(t1)).length === 0, JSON.stringify(await mixed(t1)))
+    await ctx.close()
+  }
+
+  // ---- 10. the same-tab recovery flow is unchanged -----------------------------------
+  // The tab that opens the link itself: the grant is latched from the URL, so the
+  // reset form must render and nothing may navigate the tab off it.
+  {
+    reset()
+    const ctx = await profile(PEOPLE.abena)
+    const t1 = await tab(ctx, '/reset-password?code=pkce-code')
+    await settle(t1, 700)
+    rec('recovery', 'the tab that opened the link stays on the reset screen', new URL(t1.url()).pathname === '/reset-password', t1.url())
+    rec('recovery', '...and shows the reset form, not a signed-in page', (await body(t1)).includes('Set a new password') && (await t1.locator('#password').count()) === 1, (await body(t1)).slice(0, 120))
     await ctx.close()
   }
 

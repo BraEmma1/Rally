@@ -18,6 +18,35 @@
 // request is still decided by the server for whoever the token belongs to. This
 // only keeps what the tab SHOWS in step with that token.
 //
+// WHAT THIS DOES NOT DO: a request already in flight. Between another tab
+// writing the new session to localStorage and this tab's `storage` event, a
+// request this tab starts carries the NEW token while the previous person's
+// screen is still up. Its answer is dropped, because the screen unmounts. For
+// writes, what happens depends on how the operation is authorized, and it is
+// not uniform:
+//
+//   - Inserts and updates that carry the owner explicitly (`owner_id: user.id`,
+//     `user_id: user.id` — the connection, note, follow-up, opportunity and
+//     notification paths) are refused: the row names the previous person and
+//     the policy's WITH CHECK compares it against auth.uid().
+//   - RPCs that take the actor from auth.uid() and not from an argument
+//     (register_for_event, cancel_event_registration,
+//     set_event_marketing_consent, ...) carry no such contradiction, so they
+//     execute, as the INCOMING person. The action is one that person was
+//     entitled to perform; it is attributed to them, and it is not the action
+//     they asked for.
+//   - Organization-scoped writes authorized through membership
+//     (event_exhibitors, partnership obligations and evidence, packages, ...)
+//     carry no per-user column either, so they succeed when the incoming person
+//     is also a member of that organization, recorded under their identity.
+//
+// None of this is an authorization bypass: in every case the server decides,
+// and nobody gains access they did not already have. The risk is attribution —
+// an action landing under the wrong person, within the few milliseconds around
+// a session switch, and only if it was started in that window. Closing it
+// would mean naming the expected actor in each request and having the server
+// compare it against auth.uid(), which is not done here.
+//
 // Pure: only type imports, so it runs under node --test.
 
 /**

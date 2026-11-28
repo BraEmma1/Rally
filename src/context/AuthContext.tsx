@@ -292,7 +292,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // previous person goes at once, in the same render that sets `loading`, so
   // App unmounts the router (every page, form and organization workspace) before
   // anything could draw the new person's data next to the old.
-  function beginIdentity(userId: string | null): number {
+  function beginIdentity(userId: string | null, startAt: string = '/'): number {
     const previous = shownRef.current.userId
     const generation = shownRef.current.generation + 1
     shownRef.current = { userId, generation }
@@ -308,9 +308,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setRecoveryError(null)
     }
     // Someone else took over this tab (another tab signed them in): the page it
-    // was on was the previous person's. Start the new person at their own home;
-    // the `/` route sends them there once their account type is known.
-    if (previous !== null && userId !== null) navigateRef.current('/', { replace: true })
+    // was on was the previous person's. Start the new person where `startAt`
+    // says — normally `/`, whose route sends them to their own home once their
+    // account type is known, and `/reset-password` for a recovery grant, which
+    // `/` would bounce to the marketing page instead (see apply).
+    if (previous !== null && userId !== null) navigateRef.current(startAt, { replace: true })
     return generation
   }
 
@@ -405,7 +407,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // person signing in. Blocking here is correct: a guard that sees
       // account === null cannot tell "not allowed" from "not known yet", and
       // without it a fresh sign-in flashes "Your account is not set up".
-      const generation = beginIdentity(step.userId)
+      // A recovery grant is a session, but it is not a sign-in, and `signedIn`
+      // in App is `session && !isRecovery` — so `/` renders the marketing page
+      // for it, not the reset form, and the reset screen would be unreachable.
+      // supabase-js relays PASSWORD_RECOVERY to the other tabs over the same
+      // BroadcastChannel as a sign-in, so this arrives in a tab that already
+      // had someone signed in: a switch, which navigates. Send it to the reset
+      // screen instead. Ordinary sign-ins and token refreshes are untouched.
+      const toRecovery = event === 'PASSWORD_RECOVERY' && step.session === 'event'
+      const generation = beginIdentity(step.userId, toRecovery ? '/reset-password' : '/')
       setLoading(true)
       if (step.session === 'event' && eventSession) {
         setSession(eventSession)
@@ -418,7 +428,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         publishUser(null, true)
         readStoredSession()
       }
-      if (event === 'PASSWORD_RECOVERY' && step.session === 'event') {
+      // After beginIdentity, which clears the previous person's recovery state.
+      if (toRecovery) {
         setIsRecovery(true)
         setRecoveryError(null)
       }
@@ -443,6 +454,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (event === 'PASSWORD_RECOVERY') {
       setIsRecovery(true)
       setRecoveryError(null)
+      // The same person's own recovery grant, which another tab may have
+      // relayed. The route guards send a protected page to the reset screen on
+      // their own, but a public one (a shared profile, the marketing page)
+      // would simply stay put with a recovery session behind it, so take it
+      // there. In the tab that opened the link this is where it already is.
+      if (window.location.pathname !== '/reset-password') {
+        navigateRef.current('/reset-password', { replace: true })
+      }
     }
     const generation = shownRef.current.generation
     // Already fetching for exactly this person: nothing to add. Keeps the
