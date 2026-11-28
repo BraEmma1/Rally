@@ -1,9 +1,34 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Pencil, Plus, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
-import { Input, Label, Textarea } from '@/components/ui/Input'
-import { EventPhotoUpload } from '@/components/ui/EventPhotoUpload'
-import { formatDueDate, rolesLabel, safeWebUrl } from './PartnerCommon'
+import { Input, Label } from '@/components/ui/Input'
+import {
+  listEventPackages,
+  loadPackageForPartner,
+  type PartnershipPackage,
+} from '@/lib/partnershipPackages'
+import {
+  EMPTY_TERMS,
+  customizedFields,
+  deliverableValuesOf,
+  deliverablesPhrase,
+  listFields,
+  termsAreEmpty,
+  termsFromPackage,
+  type PackageTerms,
+  type TermsField,
+} from '@/lib/packageSelection'
+import { MoveButton } from './MoveButton'
+import { PartnerIdentityFields } from './PartnerIdentityFields'
+import { PartnerPickerStep, type PartnerChoice } from './PartnerPickerStep'
+import { CUSTOM, PackagePicker, TermsConfirmDialog, type PackageChoice } from './PackagePicker'
+import {
+  createOrganizationPartner,
+  listOrganizationPartners,
+  listPartnerEventLinks,
+} from '@/lib/partners'
+import { findPartnerByName, type DirectoryPartner, type PartnerEventLink } from '@/lib/partnerDirectory'
+import { formatDueDate, formatMoney, rolesLabel, safeWebUrl } from './PartnerCommon'
 import {
   PARTNERSHIP_ROLES,
   ROLE_LABELS,
@@ -66,7 +91,7 @@ export const EMPTY_PARTNER_VALUES: PartnerFormValues = {
   internal_notes: '',
 }
 
-const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
+export const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 
 /**
  * Form values to the row shape. Blanks become NULL rather than empty strings,
@@ -99,7 +124,11 @@ export function validateCompanyStep(values: PartnerFormValues): string | null {
   if (values.linkedin.trim() && !safeWebUrl(values.linkedin)) {
     return 'The LinkedIn link must be a full URL, such as https://linkedin.com/company/acme'
   }
-  const email = values.representative_email.trim()
+  return validateRepresentativeEmail(values.representative_email)
+}
+
+export function validateRepresentativeEmail(value: string): string | null {
+  const email = value.trim()
   if (email && !EMAIL_SHAPE.test(email)) {
     return 'Enter a valid representative email address, or leave it blank.'
   }
@@ -136,14 +165,32 @@ function draftKey(): string {
   return Math.random().toString(36).slice(2)
 }
 
-const STEPS = ['Company', 'Partnership', 'Deliverables', 'Requirements', 'Review'] as const
+const STEPS = ['Partner', 'Partnership', 'Deliverables', 'Requirements', 'Review'] as const
+
+function alreadyAPartner(name: string): string {
+  return name + ' is already one of your partners. Choose it from the list.'
+}
+
+type TermsConfirm =
+  | { kind: 'replace'; id: string; name: string; terms: PackageTerms; fields: TermsField[] }
+  | { kind: 'clear' }
+  | null
+
+function unavailableMessage(name: string, reason: 'archived' | 'missing', when: 'now' | 'since'): string {
+  const what = reason === 'archived' ? 'archived' : 'removed'
+  return when === 'now'
+    ? name + ' was ' + what + ' and can no longer be used. Choose another package or Custom partnership.'
+    : name + ' was ' + what + ' after you chose it, so nothing was saved. Choose another package, ' +
+        'or Custom partnership to keep your current terms.'
+}
 
 export function AddPartnerDialog({
   event,
   onClose,
   onSaved,
 }: {
-  event: { id: string; name: string }
+  /** organization_id null: a legacy event, which cannot take a partner from the list. */
+  event: { id: string; name: string; organization_id: string | null }
   onClose: () => void
   /** Closes the dialog and reloads the list. `warning` is shown by the panel. */
   onSaved: (warning: string | null) => void
@@ -155,9 +202,232 @@ export function AddPartnerDialog({
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
+  // ---- The partner ---------------------------------------------------------
+  // Chosen from the organization's partners, or created as a new one. A new
+  // partner is created at Save, just before the partnership; if the
+  // partnership then fails, the partner stays (it is a real entry in the list
+  // now) and becomes the choice, so saving again links it instead of creating
+  // a second one.
+  const orgId = event.organization_id
+  const [partners, setPartners] = useState<DirectoryPartner[] | null>(null)
+  const [partnerLinks, setPartnerLinks] = useState<PartnerEventLink[]>([])
+  const [directoryError, setDirectoryError] = useState<string | null>(null)
+  const [partnerChoice, setPartnerChoice] = useState<PartnerChoice>({ kind: 'none' })
+  const [partnerQuery, setPartnerQuery] = useState('')
+
+  const loadDirectory = useCallback(async () => {
+    if (!orgId) return
+    setDirectoryError(null)
+    setPartners(null)
+    const [p, l] = await Promise.all([listOrganizationPartners(orgId), listPartnerEventLinks(orgId)])
+    if (p.error || l.error) {
+      setDirectoryError(p.error ?? l.error)
+      setPartners([])
+      return
+    }
+    setPartners(p.data)
+    setPartnerLinks(l.data)
+  }, [orgId])
+
+  useEffect(() => {
+    void loadDirectory()
+  }, [loadDirectory])
+
+  function choosePartner(next: PartnerChoice, name?: string) {
+    setError(null)
+    setPartnerChoice(next)
+    if (next.kind === 'existing') {
+      const p = next.partner
+      // The six basic details are the partner's; the database fills them from
+      // the partner on save whatever is sent. The representative is this
+      // event's, defaulted from the partner's contact.
+      setValues((v) => ({
+        ...v,
+        company_name: p.company_name,
+        description: p.description ?? '',
+        logo_url: p.logo_url ?? '',
+        industry: p.industry ?? '',
+        website: p.website ?? '',
+        linkedin: p.linkedin ?? '',
+        representative_email: p.contact_email ?? '',
+      }))
+    } else if (next.kind === 'new') {
+      setValues((v) => ({
+        ...v,
+        company_name: name ?? '',
+        description: '',
+        logo_url: '',
+        industry: '',
+        website: '',
+        linkedin: '',
+        representative_email: '',
+      }))
+    } else {
+      // Back to the list: the six belong to whoever is chosen next.
+      setValues((v) => ({
+        ...v,
+        company_name: '',
+        description: '',
+        logo_url: '',
+        industry: '',
+        website: '',
+        linkedin: '',
+      }))
+    }
+  }
+
+  // ---- Packages ------------------------------------------------------------
+  // `choice` is what the dropdown shows. `baseline` is where the terms on
+  // screen were filled from -- a package's terms, or nothing -- and it is what
+  // "customized" is measured against. They are separate on purpose: switching
+  // to Custom keeps Gold's values and Gold as their origin, so a later switch
+  // to Silver replaces untouched Gold values without asking.
+  const [packages, setPackages] = useState<PartnershipPackage[] | null>(null)
+  const [packagesError, setPackagesError] = useState<string | null>(null)
+  const [choice, setChoice] = useState<PackageChoice>({ kind: 'custom' })
+  const [baseline, setBaseline] = useState<PackageTerms>(EMPTY_TERMS)
+  const [choosing, setChoosing] = useState(false)
+  const [packageStatus, setPackageStatus] = useState('')
+  const [termsConfirm, setTermsConfirm] = useState<TermsConfirm>(null)
+
+  const loadPackages = useCallback(async () => {
+    setPackagesError(null)
+    const { data, error: loadError } = await listEventPackages(event.id)
+    if (loadError) {
+      setPackagesError(loadError)
+      setPackages([])
+      return
+    }
+    // This event's packages only (the RPC is scoped to it), and only active
+    // ones: an archived package is kept for the partners made from it, not
+    // offered for new ones.
+    setPackages(data.filter((p) => p.archived_at === null))
+  }, [event.id])
+
+  useEffect(() => {
+    void loadPackages()
+  }, [loadPackages])
+
+  function currentTerms(): PackageTerms {
+    return {
+      tier_label: values.tier_label,
+      value_amount: values.value_amount,
+      value_currency: values.value_currency,
+      deliverables: deliverables.map(deliverableValuesOf),
+    }
+  }
+  // The terms as of the latest render. choosePackage awaits a read, and an
+  // edit typed while it waits must still count -- the render that started the
+  // choice would not see it.
+  const latestTerms = useRef<PackageTerms>(EMPTY_TERMS)
+  latestTerms.current = currentTerms()
+
+  function putTerms(terms: PackageTerms) {
+    setValues((v) => ({
+      ...v,
+      tier_label: terms.tier_label,
+      value_amount: terms.value_amount,
+      value_currency: terms.value_currency,
+    }))
+    // Fresh local keys: these are this partner's own drafts from now on.
+    setDeliverables(terms.deliverables.map((d) => ({ ...d, key: draftKey() })))
+  }
+
+  function takePackage(id: string, name: string, terms: PackageTerms) {
+    putTerms(terms)
+    setBaseline(terms)
+    setChoice({ kind: 'package', id, name })
+    setTermsConfirm(null)
+    const money = formatMoney(
+      terms.value_amount === '' ? null : Number(terms.value_amount),
+      terms.value_currency || null
+    )
+    setPackageStatus(
+      'Filled in from ' + name + ': the tier label' + (money ? ', ' + money : '') + ' and ' +
+        deliverablesPhrase(terms.deliverables.length) + '.'
+    )
+  }
+
+  async function choosePackage(value: string) {
+    if (choosing) return
+    setError(null)
+    if (value === CUSTOM) {
+      if (choice.kind === 'custom') return
+      // Custom keeps everything on screen. Clearing is a separate, explicit act.
+      setChoice({ kind: 'custom' })
+      setPackageStatus(
+        termsAreEmpty(currentTerms())
+          ? 'Custom partnership. Fill in the tier label, value and deliverables yourself.'
+          : 'Custom partnership. Your current tier label, value and deliverables are kept.'
+      )
+      return
+    }
+    const listedName = packages?.find((p) => p.id === value)?.name ?? 'That package'
+    setChoosing(true)
+    // Read the package now, not from the list: the prefill is the template as
+    // it is at the moment of choosing.
+    const result = await loadPackageForPartner(event.id, value)
+    setChoosing(false)
+    if (result.status === 'error') {
+      setError(result.error)
+      return
+    }
+    if (result.status !== 'ok') {
+      setError(unavailableMessage(listedName, result.status, 'now'))
+      void loadPackages()
+      return
+    }
+    const terms = termsFromPackage(result.pkg, result.deliverables)
+    const current = latestTerms.current
+    const edited = customizedFields(current, baseline)
+    // Ask only when something the organizer did would be lost: the terms were
+    // changed from where they came from, AND the new package would change them.
+    if (edited.length > 0 && customizedFields(current, terms).length > 0) {
+      setTermsConfirm({ kind: 'replace', id: result.pkg.id, name: result.pkg.name, terms, fields: edited })
+      return
+    }
+    takePackage(result.pkg.id, result.pkg.name, terms)
+  }
+
+  function clearTerms() {
+    putTerms(EMPTY_TERMS)
+    setBaseline(EMPTY_TERMS)
+    setTermsConfirm(null)
+    setPackageStatus('The tier label, value and deliverables were cleared.')
+  }
+
+  // Escape, the backdrop and the close button all come here. An open
+  // confirmation is dismissed first -- keeping every edit -- so one Escape
+  // never throws the whole wizard away.
+  function requestClose() {
+    if (saving) return
+    if (termsConfirm) {
+      setTermsConfirm(null)
+      return
+    }
+    onClose()
+  }
+
+  function validatePartnerStep(): string | null {
+    // A legacy event without an organization keeps today's company step.
+    if (!orgId || partnerChoice.kind === 'new') return validateCompanyStep(values)
+    if (partnerChoice.kind === 'none') return 'Choose a partner, or create a new one.'
+    return validateRepresentativeEmail(values.representative_email)
+  }
+
+  // The name is taken: by a partner added since the list was read, or by one
+  // the database found when creating. Back to the list, searching for it.
+  function backToPartnerList(name: string) {
+    setSaving(false)
+    setPartnerChoice({ kind: 'none' })
+    setPartnerQuery(name)
+    setStep(0)
+    setError(alreadyAPartner(name))
+  }
+
   function next() {
     const invalid =
-      step === 0 ? validateCompanyStep(values) : step === 1 ? validatePartnershipStep(values) : null
+      step === 0 ? validatePartnerStep() : step === 1 ? validatePartnershipStep(values) : null
     if (invalid) {
       setError(invalid)
       return
@@ -173,25 +443,119 @@ export function AddPartnerDialog({
 
   async function save() {
     if (saving) return
-    const invalid = validateCompanyStep(values) ?? validatePartnershipStep(values)
+    const invalid = validatePartnerStep() ?? validatePartnershipStep(values)
     if (invalid) {
       setError(invalid)
       return
     }
     setSaving(true)
     setError(null)
+    const input = partnershipInputFrom(values)
 
+    // A package can be archived or deleted by another manager while this
+    // wizard is open. Check it is still usable before linking a partnership to
+    // it; its TEMPLATE is not re-read into the terms -- what was chosen and
+    // edited on screen is what gets saved.
+    const packageId = choice.kind === 'package' ? choice.id : null
+    if (choice.kind === 'package') {
+      const check = await loadPackageForPartner(event.id, choice.id)
+      if (check.status !== 'ok') {
+        setSaving(false)
+        if (check.status === 'error') {
+          setError(check.error)
+          return
+        }
+        setError(unavailableMessage(choice.name, check.status, 'since'))
+        setStep(1)
+        void loadPackages()
+        return
+      }
+    }
+
+    // The agreement as it is on screen: the organizer's own deliverables,
+    // whether they came from the package, were edited, or were added by hand.
+    // apply_partnership_package is not called -- it would add the template's
+    // deliverables a second time.
     const obligations: ObligationInput[] = [
       ...deliverables.map((d) => obligationInputFrom(d, 'organizer_to_partner')),
       ...requirements.map((r) => obligationInputFrom(r, 'partner_to_organizer')),
     ]
 
+    // The partner. Only now is a new one created: after every check that could
+    // stop the save, and just before the partnership that links it.
+    let partnerId: string | null = null
+    let createdNow: DirectoryPartner | null = null
+    if (orgId && partnerChoice.kind === 'existing') partnerId = partnerChoice.partner.id
+    if (orgId && partnerChoice.kind === 'new') {
+      const name = input.company_name
+      const fresh = await listOrganizationPartners(orgId)
+      if (fresh.error) {
+        setError(fresh.error)
+        setSaving(false)
+        return
+      }
+      setPartners(fresh.data)
+      if (findPartnerByName(fresh.data, name)) {
+        backToPartnerList(name)
+        return
+      }
+      const created = await createOrganizationPartner(orgId, {
+        company_name: name,
+        description: input.description,
+        logo_url: input.logo_url,
+        industry: input.industry,
+        website: input.website,
+        linkedin: input.linkedin,
+        contact_email: input.representative_email,
+      })
+      if (created.duplicate) {
+        void loadDirectory()
+        backToPartnerList(name)
+        return
+      }
+      if (created.error || !created.data) {
+        setError(created.error ?? 'Unable to add this partner.')
+        setSaving(false)
+        return
+      }
+      createdNow = created.data
+      partnerId = created.data.id
+      // From here on this is the chosen partner: a retry links it.
+      setPartners([...fresh.data, created.data])
+      setPartnerChoice({ kind: 'existing', partner: created.data })
+    }
+
     const result = await createPartnershipWithDetails(
       event.id,
-      partnershipInputFrom(values),
+      input,
       values.roles,
-      obligations
+      obligations,
+      packageId,
+      partnerId
     )
+
+    if (createdNow && result.error && !result.orphanDraftId) {
+      setError(
+        createdNow.company_name +
+          " was added to your organization's partners, but not to this event. Save again to add it." +
+          (result.packageUnavailable ? ' ' + result.error : '')
+      )
+      setSaving(false)
+      if (result.packageUnavailable) {
+        setStep(1)
+        void loadPackages()
+      }
+      return
+    }
+
+    if (result.packageUnavailable) {
+      // Deleted between the check and the insert: nothing was written.
+      setError(result.error)
+      setSaving(false)
+      setStep(1)
+      void loadPackages()
+      return
+    }
 
     if (result.orphanDraftId) {
       // The partnership saved, a later step did not, and the compensating
@@ -218,20 +582,65 @@ export function AddPartnerDialog({
     <SheetDialog
       title="Add Partner"
       subtitle={event.name}
-      onClose={onClose}
+      onClose={requestClose}
       busy={saving}
       wide
     >
       <WizardProgress step={step} />
 
       <div className="mt-4">
-        {step === 0 && <CompanyFields values={values} onChange={setValues} />}
-        {step === 1 && <PartnershipFields values={values} onChange={setValues} />}
+        {step === 0 &&
+          (orgId ? (
+            <PartnerPickerStep
+              eventId={event.id}
+              partners={partners}
+              links={partnerLinks}
+              loadError={directoryError}
+              onRetryLoad={() => void loadDirectory()}
+              choice={partnerChoice}
+              query={partnerQuery}
+              onQueryChange={setPartnerQuery}
+              onChoose={choosePartner}
+              values={values}
+              onChange={setValues}
+            />
+          ) : (
+            <CompanyFields values={values} onChange={setValues} />
+          ))}
+        {step === 1 && (
+          <PartnershipFields
+            values={values}
+            onChange={setValues}
+            tierHint={
+              choice.kind === 'package'
+                ? 'Filled in from ' + choice.name + '. Change it for this partner if you like.'
+                : 'Your own wording, such as Gold Sponsor.'
+            }
+            packageSlot={
+              <PackagePicker
+                packages={packages}
+                loadError={packagesError}
+                onRetryLoad={() => void loadPackages()}
+                choice={choice}
+                busy={choosing}
+                status={packageStatus}
+                canClear={choice.kind === 'custom' && !termsAreEmpty(currentTerms())}
+                onChoose={(value) => void choosePackage(value)}
+                onClear={() => setTermsConfirm({ kind: 'clear' })}
+              />
+            }
+          />
+        )}
         {step === 2 && (
           <DraftObligationStep
             direction="organizer_to_partner"
             items={deliverables}
             onChange={setDeliverables}
+            note={
+              choice.kind === 'package'
+                ? 'Started from the ' + choice.name + ' package. Changes here apply to this partner only; the package itself is not changed.'
+                : undefined
+            }
           />
         )}
         {step === 3 && (
@@ -244,11 +653,55 @@ export function AddPartnerDialog({
         {step === 4 && (
           <ReviewStep
             values={values}
+            partnerNote={
+              !orgId
+                ? undefined
+                : partnerChoice.kind === 'existing'
+                  ? 'From your partners'
+                  : "New partner, added to your organization's partners"
+            }
+            packageLabel={
+              choice.kind === 'package'
+                ? choice.name +
+                  (customizedFields(currentTerms(), baseline).length > 0
+                    ? ' · customized for this partner'
+                    : '')
+                : 'Custom partnership'
+            }
             deliverables={deliverables.length}
             requirements={requirements.length}
           />
         )}
       </div>
+
+      {termsConfirm?.kind === 'replace' && (
+        <TermsConfirmDialog
+          title={'Replace your changes with ' + termsConfirm.name + '?'}
+          body={
+            'You changed the ' + listFields(termsConfirm.fields) + '. Choosing ' + termsConfirm.name +
+            ' replaces the tier label, value and deliverables with the package’s. Requirements are not affected.'
+          }
+          keepLabel="Keep my changes"
+          actionLabel={'Use ' + termsConfirm.name}
+          returnFocusTo="pt-package"
+          onKeep={() => setTermsConfirm(null)}
+          onConfirm={() => takePackage(termsConfirm.id, termsConfirm.name, termsConfirm.terms)}
+        />
+      )}
+      {termsConfirm?.kind === 'clear' && (
+        <TermsConfirmDialog
+          title="Clear the tier, value and deliverables?"
+          body={
+            'This empties the tier label and commercial value and removes ' +
+            deliverablesPhrase(deliverables.length) + ' from this partner. Requirements are not affected.'
+          }
+          keepLabel="Keep them"
+          actionLabel="Clear"
+          returnFocusTo="pt-package"
+          onKeep={() => setTermsConfirm(null)}
+          onConfirm={clearTerms}
+        />
+      )}
 
       {error && (
         <div className="mt-4 rounded-md bg-error-50 px-3 py-2 text-sm text-error-700" role="alert">
@@ -266,7 +719,7 @@ export function AddPartnerDialog({
           {step === 0 ? 'Cancel' : 'Back'}
         </Button>
         {step < STEPS.length - 1 ? (
-          <Button type="button" onClick={next}>
+          <Button type="button" onClick={next} disabled={choosing}>
             Continue
           </Button>
         ) : (
@@ -345,92 +798,50 @@ export function CompanyFields({
    */
   lockRepresentativeEmail?: string
 }) {
-  function set<K extends keyof PartnerFormValues>(key: K, value: PartnerFormValues[K]) {
-    onChange({ ...values, [key]: value })
-  }
-
   return (
-    <div className="space-y-4">
-      <EventPhotoUpload
-        folder="partners"
-        fullName={values.company_name || 'Partner'}
-        currentPhotoUrl={values.logo_url || null}
-        onUploaded={(url) => set('logo_url', url)}
-        size="lg"
-        hint="Click to upload a company logo"
+    <PartnerIdentityFields
+      values={values}
+      onChange={onChange}
+      emailSlot={
+        <RepresentativeEmailField
+          value={values.representative_email}
+          onChange={(representative_email) => onChange({ ...values, representative_email })}
+          lockReason={lockRepresentativeEmail}
+        />
+      }
+    />
+  )
+}
+
+/** The representative of record for this event. Event-specific: never taken from or given to the partner. */
+export function RepresentativeEmailField({
+  value,
+  onChange,
+  lockReason,
+  hint = 'Optional. Who you deal with at this company. Nothing is sent now.',
+}: {
+  value: string
+  onChange: (next: string) => void
+  lockReason?: string
+  hint?: string
+}) {
+  return (
+    <>
+      <Label htmlFor='pt-rep'>Representative Email</Label>
+      <Input
+        id='pt-rep'
+        type='email'
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder='john@acme.com'
+        disabled={Boolean(lockReason)}
+        aria-describedby='pt-rep-hint'
+        className={lockReason ? 'bg-gray-50 text-gray-500' : undefined}
       />
-      <div>
-        <Label htmlFor="pt-company">Company Name *</Label>
-        <Input
-          id="pt-company"
-          value={values.company_name}
-          onChange={(e) => set('company_name', e.target.value)}
-          maxLength={200}
-          placeholder="Acme Bank"
-          required
-          autoFocus
-        />
-      </div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div>
-          <Label htmlFor="pt-industry">Industry</Label>
-          <Input
-            id="pt-industry"
-            value={values.industry}
-            onChange={(e) => set('industry', e.target.value)}
-            maxLength={120}
-            placeholder="Financial Services"
-          />
-        </div>
-        <div>
-          <Label htmlFor="pt-rep">Representative Email</Label>
-          <Input
-            id="pt-rep"
-            type="email"
-            value={values.representative_email}
-            onChange={(e) => set('representative_email', e.target.value)}
-            placeholder="john@acme.com"
-            disabled={Boolean(lockRepresentativeEmail)}
-            aria-describedby="pt-rep-hint"
-            className={lockRepresentativeEmail ? 'bg-gray-50 text-gray-500' : undefined}
-          />
-          <p id="pt-rep-hint" className="mt-1 text-xs text-gray-500">
-            {lockRepresentativeEmail ??
-              'Optional. Who you deal with at this company. Nothing is sent now.'}
-          </p>
-        </div>
-      </div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div>
-          <Label htmlFor="pt-website">Website</Label>
-          <Input
-            id="pt-website"
-            value={values.website}
-            onChange={(e) => set('website', e.target.value)}
-            placeholder="https://acme.com"
-          />
-        </div>
-        <div>
-          <Label htmlFor="pt-linkedin">LinkedIn</Label>
-          <Input
-            id="pt-linkedin"
-            value={values.linkedin}
-            onChange={(e) => set('linkedin', e.target.value)}
-            placeholder="https://linkedin.com/company/acme"
-          />
-        </div>
-      </div>
-      <div>
-        <Label htmlFor="pt-description">Description</Label>
-        <Textarea
-          id="pt-description"
-          value={values.description}
-          onChange={(e) => set('description', e.target.value)}
-          rows={3}
-          maxLength={4000}
-        />
-      </div>
-    </div>
+      <p id='pt-rep-hint' className='mt-1 text-xs text-gray-500'>
+        {lockReason ?? hint}
+      </p>
+    </>
   )
 }
 
@@ -440,9 +851,18 @@ export function CompanyFields({
 export function PartnershipFields({
   values,
   onChange,
+  packageSlot,
+  tierHint = 'Your own wording. Rally does not keep a list of tiers.',
 }: {
   values: PartnerFormValues
   onChange: (next: PartnerFormValues) => void
+  /**
+   * Add Partner puts the Package dropdown here, above the tier label. Edit
+   * Partner passes nothing: a partnership's package is chosen once, when it is
+   * created, and its tier label stays a plain editable field.
+   */
+  packageSlot?: React.ReactNode
+  tierHint?: string
 }) {
   function set<K extends keyof PartnerFormValues>(key: K, value: PartnerFormValues[K]) {
     onChange({ ...values, [key]: value })
@@ -490,6 +910,8 @@ export function PartnershipFields({
         </div>
       </fieldset>
 
+      {packageSlot}
+
       <div>
         <Label htmlFor="pt-tier">Tier / Partnership Level</Label>
         <Input
@@ -498,9 +920,10 @@ export function PartnershipFields({
           onChange={(e) => set('tier_label', e.target.value)}
           maxLength={80}
           placeholder="Gold Sponsor"
+          aria-describedby="pt-tier-hint"
         />
-        <p className="mt-1 text-xs text-gray-500">
-          Your own wording. Rally does not keep a list of tiers.
+        <p id="pt-tier-hint" className="mt-1 text-xs text-gray-500">
+          {tierHint}
         </p>
       </div>
 
@@ -516,6 +939,7 @@ export function PartnershipFields({
             value={values.value_amount}
             onChange={(e) => set('value_amount', e.target.value)}
             placeholder="50000"
+            aria-describedby="pt-value-hint"
           />
         </div>
         <div>
@@ -530,8 +954,14 @@ export function PartnershipFields({
           />
         </div>
       </div>
-      <p className="-mt-3 text-xs text-gray-500">
-        Optional, and private to your team. Rally does not invoice or take payment.
+      {/* Who really sees the value: the invitee projection (phase 3B) shows it
+          to the invited representative, and my_sponsor_partnerships shows it
+          to members of the sponsor organization once the invitation is
+          accepted. Attendees never see it. "Private to your team" was wrong. */}
+      <p id="pt-value-hint" className="-mt-3 text-xs text-gray-500">
+        Optional. Visible to your event team, to the representative you invite and, once they
+        accept, to authorized members of their organization. Never shown to attendees. Rally does
+        not invoice or take payment.
       </p>
     </div>
   )
@@ -567,22 +997,28 @@ function DraftObligationStep({
   direction,
   items,
   onChange,
+  note,
 }: {
   direction: ObligationDirection
   items: DraftObligation[]
   onChange: (next: DraftObligation[]) => void
+  /** Where these came from, e.g. the package they were filled in from. */
+  note?: string
 }) {
   const [adding, setAdding] = useState(false)
   const [editing, setEditing] = useState<DraftObligation | null>(null)
+  const [moved, setMoved] = useState('')
   const copy = STEP_COPY[direction]
 
+  // Local only: nothing is saved until Review, so a move cannot fail.
   function move(index: number, delta: -1 | 1) {
     const target = index + delta
     if (target < 0 || target >= items.length) return
     const next = [...items]
-    const [moved] = next.splice(index, 1)
-    next.splice(target, 0, moved)
+    const [item] = next.splice(index, 1)
+    next.splice(target, 0, item)
     onChange(next)
+    setMoved(item.title + ' moved to position ' + (target + 1) + ' of ' + next.length + '.')
   }
 
   return (
@@ -590,7 +1026,12 @@ function DraftObligationStep({
       <div>
         <h3 className="text-sm font-semibold text-gray-900">{copy.heading}</h3>
         <p className="mt-0.5 text-sm text-gray-500">{copy.support}</p>
+        {note && <p className="mt-1 text-xs text-primary-700">{note}</p>}
       </div>
+
+      <p className="sr-only" aria-live="polite" data-testid={'draft-order-status-' + direction}>
+        {moved}
+      </p>
 
       {items.length === 0 ? (
         <div className="rounded-md border border-dashed border-gray-300 px-4 py-6 text-center">
@@ -598,12 +1039,19 @@ function DraftObligationStep({
           <p className="mt-1 text-xs text-gray-400">{copy.examples}</p>
         </div>
       ) : (
-        <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
+        // Same layout as a package's deliverables: on a phone the text takes
+        // the full width and the controls get a row beneath it (move on the
+        // left, Edit and Remove on the right, each 44px); from sm up they
+        // share one row.
+        <ul aria-label={copy.heading} className="divide-y divide-gray-100 rounded-md border border-gray-200">
           {items.map((item, index) => (
-            <li key={item.key} className="flex items-start gap-2 px-3 py-2.5">
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium text-gray-900">{item.title}</p>
-                <p className="truncate text-xs text-gray-500">
+            <li
+              key={item.key}
+              className="flex flex-col gap-1 px-3 py-2.5 sm:flex-row sm:items-start sm:gap-2"
+            >
+              <div className="min-w-0 flex-1 sm:py-2.5">
+                <p className="break-words text-sm font-medium text-gray-900">{item.title}</p>
+                <p className="break-words text-xs text-gray-500">
                   {[
                     item.category || null,
                     item.quantity ? 'Qty ' + item.quantity : null,
@@ -613,47 +1061,51 @@ function DraftObligationStep({
                     .join(' · ') || 'No category, quantity or due date'}
                 </p>
               </div>
-              <div className="flex shrink-0 items-center">
-                {items.length > 1 && (
-                  <div className="mr-1 hidden flex-col sm:flex">
-                    <button
-                      type="button"
-                      disabled={index === 0}
-                      onClick={() => move(index, -1)}
-                      aria-label={'Move ' + item.title + ' up'}
-                      className="rounded p-0.5 text-gray-400 hover:text-gray-600 disabled:opacity-30 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-600"
+              <div className="-mx-1 flex shrink-0 items-center justify-between sm:mx-0 sm:justify-end sm:gap-1">
+                {items.length > 1 ? (
+                  <div className="flex items-center" role="group" aria-label={'Reorder ' + item.title}>
+                    <MoveButton
+                      label={'Move ' + item.title + ' up'}
+                      atEdge={index === 0}
+                      onMove={() => move(index, -1)}
                     >
-                      <ChevronUp className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={index === items.length - 1}
-                      onClick={() => move(index, 1)}
-                      aria-label={'Move ' + item.title + ' down'}
-                      className="rounded p-0.5 text-gray-400 hover:text-gray-600 disabled:opacity-30 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-600"
+                      <ChevronUp className="h-5 w-5" aria-hidden="true" />
+                    </MoveButton>
+                    <MoveButton
+                      label={'Move ' + item.title + ' down'}
+                      atEdge={index === items.length - 1}
+                      onMove={() => move(index, 1)}
                     >
-                      <ChevronDown className="h-4 w-4" />
-                    </button>
+                      <ChevronDown className="h-5 w-5" aria-hidden="true" />
+                    </MoveButton>
                   </div>
+                ) : (
+                  <span aria-hidden="true" />
                 )}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => setEditing(item)}
-                  aria-label={'Edit ' + item.title}
-                >
-                  <Pencil className="h-4 w-4" />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => onChange(items.filter((i) => i.key !== item.key))}
-                  aria-label={'Remove ' + item.title}
-                >
-                  <Trash2 className="h-4 w-4" />
-                </Button>
+                <div className="flex items-center">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => setEditing(item)}
+                    aria-label={'Edit ' + item.title}
+                    title={'Edit ' + item.title}
+                    className="h-11 w-11"
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => onChange(items.filter((i) => i.key !== item.key))}
+                    aria-label={'Remove ' + item.title}
+                    title={'Remove ' + item.title}
+                    className="h-11 w-11"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
+                </div>
               </div>
             </li>
           ))}
@@ -709,10 +1161,15 @@ function DraftObligationStep({
 // ---------------------------------------------------------------------------
 function ReviewStep({
   values,
+  partnerNote,
+  packageLabel,
   deliverables,
   requirements,
 }: {
   values: PartnerFormValues
+  /** Where the partner comes from: one of the organization's, or new. */
+  partnerNote?: string
+  packageLabel: string
   deliverables: number
   requirements: number
 }) {
@@ -725,9 +1182,13 @@ function ReviewStep({
 
   return (
     <div className="divide-y divide-gray-100 rounded-md border border-gray-200">
-      <ReviewRow label="Company">
+      <ReviewRow label="Partner">
         <p className="text-sm font-medium text-gray-900">{input.company_name}</p>
         {input.industry && <p className="text-sm text-gray-500">{input.industry}</p>}
+        {partnerNote && <p className="text-xs text-gray-500">{partnerNote}</p>}
+      </ReviewRow>
+      <ReviewRow label="Package">
+        <p className="text-sm text-gray-900">{packageLabel}</p>
       </ReviewRow>
       <ReviewRow label="Partnership">
         {input.tier_label && <p className="text-sm font-medium text-gray-900">{input.tier_label}</p>}

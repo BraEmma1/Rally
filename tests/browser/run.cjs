@@ -26,6 +26,9 @@ const SUITES = [
   'event-capacity-counts.cjs',
   'workspace-switcher.cjs',
   'auth-session-sync.cjs',
+  'partnership-packages.cjs',
+  'partner-package-selection.cjs',
+  'organization-partners.cjs',
 ]
 
 const reachable = (url) =>
