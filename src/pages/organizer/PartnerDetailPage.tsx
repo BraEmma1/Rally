@@ -64,6 +64,7 @@ import { EvidenceItems } from '@/components/organizer/PartnerEvidence'
 import { PartnershipDocumentsPanel } from '@/components/organizer/PartnershipDocumentsPanel'
 import { ConfirmDialog } from '@/components/organizer/SheetDialog'
 import { PartnershipInvitationDialog } from '@/components/organizer/PartnershipInvitationDialog'
+import { PartnershipInvitationPanel } from '@/components/organizer/PartnershipInvitationPanel'
 
 // ---------------------------------------------------------------------------
 // One partner's private workspace: who they are, what was agreed, and how much
@@ -383,7 +384,7 @@ export default function PartnerDetailPage() {
   const transitions = allowedStatusTransitions(partnership.status)
   const canDeleteDraft = editable && partnership.status === 'draft'
   // Preparing an invitation requires the correct event, a writable draft and
-  // a complete set of loaded partnership details. The send path is not part of P01.
+  // a complete set of loaded partnership details.
   const canPrepareInvitation = canDeleteDraft && !error && event.id === eventId && partnership.id === partnershipId
   const hasOverflowActions = (editable && transitions.length > 0) || canDeleteDraft
   const TABS: { key: Tab; label: string; icon: ReactNode; count?: number }[] = [
@@ -664,6 +665,13 @@ export default function PartnerDetailPage() {
 
           <div className="grid gap-4 lg:grid-cols-3">
             <div className="space-y-4 lg:col-span-2">
+              <PartnershipInvitationPanel
+                key={partnership.id}
+                partnershipId={partnership.id}
+                status={partnership.status}
+                editable={editable && !error}
+                onChanged={load}
+              />
               <Card>
                 <CardHeader className="flex flex-row items-center justify-between gap-2">
                   <CardTitle>Partnership information</CardTitle>
@@ -924,6 +932,10 @@ export default function PartnerDetailPage() {
           deliverableCount={owed.length}
           requirementCount={required.length}
           onClose={() => setInvitationFor(null)}
+          onChanged={async () => {
+            setInvitationFor(null)
+            await load()
+          }}
           onEdit={() => {
             setInvitationFor(null)
             setEditOpen(true)
