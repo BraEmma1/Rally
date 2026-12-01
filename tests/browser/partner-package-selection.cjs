@@ -61,6 +61,8 @@ function reset(over = {}) {
     ],
     partnerships: [partnershipRow()],
     packagesFail: false,
+    partnershipDocuments: [],
+    documentsFail: false,
     insertFk: false, // the next partnership insert fails on the package foreign key
     packageReadDelayMs: 0, // slows reading the package table (the read made when one is chosen)
     ...over,
@@ -135,6 +137,10 @@ async function wire(ctx) {
       if (name === 'get_event_partnership_packages') {
         if (state.packagesFail) return json(400, err('XX000', 'boom'))
         return json(200, listPackages(body.target_event_id))
+      }
+      if (name === 'get_partnership_documents') {
+        if (state.documentsFail) return json(400, err('XX000', 'Could not load documents'))
+        return json(200, state.partnershipDocuments.filter((d) => d.partnership_id === body.target_partnership_id))
       }
       if (name === 'set_event_partnership_roles') return json(200, null)
       return json(200, rawRows(url))
@@ -605,6 +611,85 @@ function rec(group, name, pass, detail = '') {
     rec(g, 'a deliverable moves with Enter and focus stays on its button at the edge', JSON.stringify(await draftTitles(page)) === JSON.stringify(['VIP passes', 'Logo on backdrop']) &&
       await up.evaluate((el) => el === document.activeElement) && (await up.getAttribute('aria-disabled')) === 'true')
     rec(g, 'no console/page errors', errors.length === 0, errors.slice(0, 2).join(' || '))
+    await ctx.close()
+  }
+
+  // ================= P01. Prepare an invitation (no sending) =====================
+  for (const width of [1440, 320]) {
+    const g = 'invitation preparation ' + width
+    reset({
+      partnerships: [partnershipRow({ representative_email: 'partner@example.test' })],
+      partnershipDocuments: [
+        { partnership_id: 'p-1', visibility: 'shared' },
+        { partnership_id: 'p-1', visibility: 'shared' },
+        { partnership_id: 'p-1', visibility: 'internal' },
+        { partnership_id: 'p-other', visibility: 'shared' },
+      ],
+    })
+    const { page, ctx, errors } = await open('/organizer/events/e-a/partners/p-1', { w: width, h: 800, touch: width === 320 })
+    const trigger = button(page, 'Send invitation')
+    await trigger.click()
+    const dlg = page.getByRole('dialog', { name: 'Send partnership invitation', exact: true })
+    await dlg.waitFor()
+    rec(g, 'uses the saved recipient and partnership tier',
+      await appears(dlg.getByText('partner@example.test', { exact: true })) &&
+      await appears(dlg.getByText('Gold (2026 deal)', { exact: true })))
+    const count = dlg.getByText('Shared documents', { exact: true }).locator('..').locator('dd')
+    await count.filter({ hasText: /^2$/ }).waitFor()
+    rec(g, 'counts only shared documents for this partnership', (await count.textContent()).trim() === '2')
+    rec(g, 'loads documents for the selected partnership',
+      log.rpcs.some((x) => x.name === 'get_partnership_documents' && x.body.target_partnership_id === 'p-1'))
+    rec(g, 'dialog fits the viewport', await sheetFits(page) && await noOverflow(page))
+    await button(dlg, 'Review invitation').click()
+    const review = page.getByRole('dialog', { name: 'Review invitation', exact: true })
+    rec(g, 'review explicitly says sending is not enabled', await appears(review.getByText(/Preview only. Sending is not enabled yet/)))
+    rec(g, 'review offers no final Send action', (await button(review, 'Send invitation').count()) === 0)
+    await button(review, 'Back').click()
+    await button(dlg, 'Cancel').click()
+    rec(g, 'cancel closes the preparation dialog', await gone(dlg))
+    rec(g, 'preparation does not write data or invoke invitation mutations',
+      log.writes.length === 0 && !log.rpcs.some((x) => /(?:create|send|queue|resend|revoke).*invitation/i.test(x.name)))
+    rec(g, 'partnership remains a draft', state.partnerships[0].status === 'draft')
+    rec(g, 'no console/page errors', errors.length === 0, errors.slice(0, 2).join(' || '))
+    await ctx.close()
+  }
+
+  {
+    const g = 'invitation recipient missing'
+    reset()
+    const { page, ctx } = await open('/organizer/events/e-a/partners/p-1')
+    await button(page, 'Send invitation').click()
+    const dlg = page.getByRole('dialog', { name: 'Send partnership invitation', exact: true })
+    rec(g, 'requires a valid representative email', await appears(dlg.getByText(/Add a valid representative email/)))
+    rec(g, 'missing recipient blocks review', await button(dlg, 'Review invitation').isDisabled())
+    await button(dlg, 'Edit partner').click()
+    rec(g, 'edit action opens the existing partnership editor', await appears(page.getByRole('dialog').filter({ has: page.locator('#pt-tier') })))
+    rec(g, 'preparation dialog closes before editing', await gone(dlg))
+    await ctx.close()
+  }
+
+  {
+    const g = 'invitation document error'
+    reset({ partnerships: [partnershipRow({ representative_email: 'partner@example.test' })], documentsFail: true })
+    const { page, ctx } = await open('/organizer/events/e-a/partners/p-1')
+    await button(page, 'Send invitation').click()
+    const dlg = page.getByRole('dialog', { name: 'Send partnership invitation', exact: true })
+    rec(g, 'document error is visible and blocks review',
+      await appears(dlg.getByText('Could not load the document summary.')) &&
+      await button(dlg, 'Review invitation').isDisabled())
+    state.documentsFail = false
+    await button(dlg, 'Retry').click()
+    await button(dlg, 'Review invitation').click()
+    rec(g, 'successful retry enables review', await appears(page.getByRole('dialog', { name: 'Review invitation', exact: true })))
+    await ctx.close()
+  }
+
+  {
+    const g = 'invitation not draft'
+    reset({ partnerships: [partnershipRow({ status: 'active', representative_email: 'partner@example.test' })] })
+    const { page, ctx } = await open('/organizer/events/e-a/partners/p-1')
+    await page.getByRole('heading', { name: 'Existing Co', exact: true }).waitFor()
+    rec(g, 'active partnerships have no preparation action', (await button(page, 'Send invitation').count()) === 0)
     await ctx.close()
   }
 
