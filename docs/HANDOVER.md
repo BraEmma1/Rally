@@ -32,17 +32,22 @@ agent has released or acquired the branch and worktree.
 
 ## Documentation setup — 2026-12-01 UTC
 
-- **Agent and handoff state** — Codex prepared documentation for owner review.
-- **Branch and HEAD** — `docs/multi-agent-development` at
-  `81eda94b460e1cc06c2ba4210d60b4132b7e0789`, based on `origin/development`.
-- **Scope and worktree** — six authorized documentation paths only, with
-  uncommitted edits in an isolated worktree.
-- **Completed** — shared rules, architecture, status and handover, plus both agent entry points.
-- **Remaining** — owner review and agreement on the shared private checkpoint location.
-- **Files** — `CLAUDE.md`, `AGENTS.md`, and the four shared files under `docs/`.
-- **Tests and evidence** — documentation review and relative link checks for the
-  local diff. No application tests scheduled for this documentation change.
-- **Risks and approvals** — hosted behavior is outside scope. No commit, push or
-  merge in this assignment. Any follow-on delivery requires owner authorization.
-- **Exact next action** — owner reviews the six-file local diff and identifies
-  any documentation corrections before authorizing delivery.
+- **Agent and handoff state** — Codex prepared the documentation for final
+  independent review.
+- **Branch and reviewed reference** — `docs/multi-agent-development`. The first
+  independent review covered commit
+  `9309bbfef159ac513d8a8e3b67d43257c5c952fd`. Verify the current HEAD and
+  working tree with Git. Use the current PR head for final review.
+- **Completed** — the initial documentation was committed and pushed in
+  [draft PR #99](https://github.com/BraEmma1/Rally/pull/99). The private local
+  checkpoint mechanism is established. Codex verified local read and write
+  access. Claude Code access remains unverified.
+- **Review corrections** — independent review identified three documentation
+  corrections. This checkpoint reflects the delivery state, the architecture
+  uses source-defined account statuses, and the development rules require
+  positive hosted-environment identification and confirm owner merge control.
+- **Scope and approvals** — the follow-up covers these three documentation files.
+  Merge approval remains outstanding.
+- **Exact next action** — independently review the three corrections at the
+  current PR head and report findings to the owner. Keep the PR in draft
+  pending that review and the owner's decision.

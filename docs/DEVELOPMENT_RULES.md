@@ -6,8 +6,9 @@
   Ask the owner before branching from or merging the historical `main` branch.
 - Use scoped `feat/*`, `fix/*`, `chore/*`, `docs/*` or `design/*` branches.
   Keep each PR to one concern. Split unrelated work. Commit messages explain why.
-- The repository owner reviews and controls merges. Every merge requires explicit
-  owner approval. Never enable or use automatic merging.
+- The repository owner retains control of the merge process, including whether
+  and when to merge. Every merge requires explicit owner approval. Never enable
+  or use automatic merging.
 - Never force-push or rewrite shared history. Never publish a private governance
   commit or branch.
 - Only one agent may edit a given branch or worktree at a time. Use separate
@@ -16,6 +17,15 @@
   stashing or resetting another agent's changes.
 
 ## Approval and prohibited operations
+
+- Before any operation capable of modifying hosted systems or data, positively
+  identify the target environment and the specific project, service or
+  deployment the operation will reach. This applies to SQL, API requests,
+  terminal commands, Supabase tools, Edge Functions, browser interactions and
+  deployment operations. Never assume the current environment variables, linked
+  project or deployment target point to development. Stop before writing if the
+  target cannot be positively identified. All existing approval requirements
+  still apply.
 
 - Get specific owner approval before any production modification, destructive SQL
   in any environment, or application of any migration. Destructive SQL includes

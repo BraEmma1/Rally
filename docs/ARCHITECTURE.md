@@ -46,9 +46,9 @@ decision history remains authoritative for approved decisions and timing.
 
 - Legacy account types are attendee, organizer, platform admin, vendor and
   sponsor. Signup establishes the initial type through trusted database logic.
-  Changes use an audited administrative RPC. Account status can be pending,
-  active or suspended. Retain data for suspended accounts and enforce applicable
-  active-account checks.
+  Changes use an audited administrative RPC. Account status can be
+  `pending_approval`, `active` or `suspended`. Retain data for suspended
+  accounts and enforce applicable active-account checks.
 - Legacy organization types are organizer, vendor and sponsor. Membership roles
   are owner, admin and manager. The legacy compatibility helper allows attendees
   into any organization type, excludes platform admins, and requires the
