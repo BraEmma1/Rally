@@ -815,8 +815,8 @@ function rec(group, name, pass, detail = '') {
     await button(page, declining ? 'Decline invitation' : 'Accept invitation').click()
     const confirm = page.getByRole('dialog', { name: declining ? 'Decline invitation?' : 'Accept invitation?' })
     await button(confirm, declining ? 'Decline' : 'Accept').click()
-    rec(g, 'explicit response uses the matching backend RPC', log.rpcs.some((x) => x.name === (declining ? 'decline_partnership_invitation' : mode === 'new' ? 'create_sponsor_organization_for_partnership_invitation' : 'accept_partnership_invitation_with_organization') && x.body.invitation_id === 'inv-1') ||
-      await appears(page.getByText(declining ? 'This invitation is no longer open for a response.' : 'This invitation has been accepted.')))
+    rec(g, 'response appears after server reload', await appears(page.getByText(declining ? 'This invitation is no longer open for a response.' : 'This invitation has been accepted.')))
+    rec(g, 'explicit response uses the matching backend RPC', log.rpcs.some((x) => x.name === (declining ? 'decline_partnership_invitation' : mode === 'new' ? 'create_sponsor_organization_for_partnership_invitation' : 'accept_partnership_invitation_with_organization') && x.body.invitation_id === 'inv-1' && (mode !== 'existing' || x.body.sponsor_organization_id === 'org-sponsor') && (mode !== 'new' || x.body.organization_name === 'Example Sponsor')))
     rec(g, 'answered invitation has no second response action', await gone(button(page, 'Accept invitation')))
     await ctx.close()
   }
