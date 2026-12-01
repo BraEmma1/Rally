@@ -63,6 +63,8 @@ function reset(over = {}) {
     packagesFail: false,
     partnershipDocuments: [],
     documentsFail: false,
+    partnershipInvitations: [],
+    inviteError: false,
     insertFk: false, // the next partnership insert fails on the package foreign key
     packageReadDelayMs: 0, // slows reading the package table (the read made when one is chosen)
     ...over,
@@ -137,6 +139,26 @@ async function wire(ctx) {
       if (name === 'get_event_partnership_packages') {
         if (state.packagesFail) return json(400, err('XX000', 'boom'))
         return json(200, listPackages(body.target_event_id))
+      }
+      if (name === 'list_partnership_invitations') return json(200, state.partnershipInvitations.filter((row) => row.partnership_id === body.target_partnership_id))
+      if (name === 'invite_partnership_representative') {
+        if (state.inviteError) return json(400, err('XX000', 'Could not queue invitation'))
+        const partner = state.partnerships.find((p) => p.id === body.target_partnership_id)
+        if (!partner) return json(400, err('XX000', 'No such partnership'))
+        partner.status = 'invited'
+        const row = { id: 'inv-1', partnership_id: partner.id, invited_email: body.invitee_email, status: 'pending', created_at: T, expires_at: '2099-01-01T00:00:00Z', is_expired: false, delivery_status: 'queued', delivery_sent_at: null }
+        state.partnershipInvitations = [row]
+        return json(200, row.id)
+      }
+      if (name === 'resend_partnership_invitation') {
+        const row = state.partnershipInvitations.find((i) => i.id === body.invitation_id)
+        if (row) row.delivery_status = 'queued'
+        return json(200, null)
+      }
+      if (name === 'revoke_partnership_invitation') {
+        const row = state.partnershipInvitations.find((i) => i.id === body.invitation_id)
+        if (row) { row.status = 'revoked'; state.partnerships.find((p) => p.id === row.partnership_id).status = 'draft' }
+        return json(200, null)
       }
       if (name === 'get_partnership_documents') {
         if (state.documentsFail) return json(400, err('XX000', 'Could not load documents'))
@@ -642,8 +664,8 @@ function rec(group, name, pass, detail = '') {
     rec(g, 'dialog fits the viewport', await sheetFits(page) && await noOverflow(page))
     await button(dlg, 'Review invitation').click()
     const review = page.getByRole('dialog', { name: 'Review invitation', exact: true })
-    rec(g, 'review explicitly says sending is not enabled', await appears(review.getByText(/Preview only. Sending is not enabled yet/)))
-    rec(g, 'review offers no final Send action', (await button(review, 'Send invitation').count()) === 0)
+    rec(g, 'review distinguishes queueing from delivery', await appears(review.getByText(/Delivery is tracked separately/)))
+    rec(g, 'review offers explicit final Send action', await button(review, 'Send invitation').isEnabled())
     await button(review, 'Back').click()
     await button(dlg, 'Cancel').click()
     rec(g, 'cancel closes the preparation dialog', await gone(dlg))
@@ -690,6 +712,49 @@ function rec(group, name, pass, detail = '') {
     const { page, ctx } = await open('/organizer/events/e-a/partners/p-1')
     await page.getByRole('heading', { name: 'Existing Co', exact: true }).waitFor()
     rec(g, 'active partnerships have no preparation action', (await button(page, 'Send invitation').count()) === 0)
+    await ctx.close()
+  }
+
+  // ================= P02–P04. Send, inspect, resend and revoke ====================
+  {
+    const g = 'invitation delivery lifecycle'
+    reset({ partnerships: [partnershipRow({ representative_email: 'partner@example.test' })] })
+    const { page, ctx } = await open('/organizer/events/e-a/partners/p-1')
+    await button(page, 'Send invitation').click()
+    const dlg = page.getByRole('dialog', { name: 'Send partnership invitation', exact: true })
+    await button(dlg, 'Review invitation').click()
+    const review = page.getByRole('dialog', { name: 'Review invitation', exact: true })
+    rec(g, 'preparing and reviewing do not send anything', !log.rpcs.some((x) => x.name === 'invite_partnership_representative'))
+    await button(review, 'Send invitation').click()
+    await gone(review)
+    await appears(button(page, 'Resend email'))
+    rec(g, 'one confirmed RPC uses saved partnership and email', log.rpcs.filter((x) => x.name === 'invite_partnership_representative').length === 1 &&
+      log.rpcs.some((x) => x.name === 'invite_partnership_representative' && x.body.target_partnership_id === 'p-1' && x.body.invitee_email === 'partner@example.test'))
+    rec(g, 'server moves partnership to invited and queues email', state.partnerships[0].status === 'invited' && await appears(page.getByText('queued', { exact: true })))
+    rec(g, 'no direct client table mutations', log.writes.length === 0)
+    await button(page, 'Resend email').click()
+    const resend = page.getByRole('dialog', { name: 'Resend invitation email?' })
+    await button(resend, 'Confirm').click()
+    await gone(resend)
+    rec(g, 'resend is explicit and uses the invitation id', log.rpcs.some((x) => x.name === 'resend_partnership_invitation' && x.body.invitation_id === 'inv-1'))
+    await button(page, 'Revoke invitation').click()
+    const revoke = page.getByRole('dialog', { name: 'Revoke invitation?' })
+    await button(revoke, 'Revoke').click()
+    await gone(revoke)
+    await appears(button(page, 'Send invitation'))
+    rec(g, 'revoke returns to draft and retains invitation history', state.partnerships[0].status === 'draft' && await appears(page.getByText('revoked', { exact: true })))
+    await ctx.close()
+  }
+  {
+    const g = 'invitation send error'
+    reset({ partnerships: [partnershipRow({ representative_email: 'partner@example.test' })], inviteError: true })
+    const { page, ctx } = await open('/organizer/events/e-a/partners/p-1')
+    await button(page, 'Send invitation').click()
+    await button(page.getByRole('dialog', { name: 'Send partnership invitation', exact: true }), 'Review invitation').click()
+    const review = page.getByRole('dialog', { name: 'Review invitation', exact: true })
+    await button(review, 'Send invitation').click()
+    rec(g, 'failed send is not reported as success', await appears(review.getByRole('alert')) && state.partnerships[0].status === 'draft')
+    rec(g, 'failed send requires a refresh rather than an immediate retry', await appears(button(review, 'Refresh partnership')) && (await button(review, 'Send invitation').count()) === 0)
     await ctx.close()
   }
 
