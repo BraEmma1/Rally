@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { CalendarDays, Info, Mail } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { formatEventDate } from '@/lib/events'
 import { listPartnershipDocuments } from '@/lib/partnershipDocuments'
-import type { Partnership, PartnershipRole } from '@/lib/partnerships'
+import { getEventPartnership, type Partnership, type PartnershipRole } from '@/lib/partnerships'
+import { inviteRepresentative } from '@/lib/partnershipInvitations'
 import type { OrganizerEvent } from '@/lib/supabase'
 import { EMAIL_SHAPE } from './AddPartnerDialog'
 import { PartnerLogo, PartnerStatusBadge, formatMoney, rolesLabel } from './PartnerCommon'
@@ -14,8 +15,8 @@ type DocumentCount =
   | { status: 'loaded'; count: number }
   | { status: 'error' }
 
-// P01 is preparation only. This dialog reads the existing saved partnership;
-// it neither queues an invitation nor changes the partnership's lifecycle.
+// P01 prepares saved details; P02 queues delivery only on explicit confirmation.
+// The existing RPC owns the lifecycle transition and queue insertion.
 export function PartnershipInvitationDialog({
   partnership,
   event,
@@ -24,6 +25,7 @@ export function PartnershipInvitationDialog({
   requirementCount,
   onClose,
   onEdit,
+  onChanged,
 }: {
   partnership: Partnership
   event: OrganizerEvent
@@ -32,8 +34,12 @@ export function PartnershipInvitationDialog({
   requirementCount: number
   onClose: () => void
   onEdit: () => void
+  onChanged: () => Promise<void>
 }) {
   const [review, setReview] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [sendError, setSendError] = useState<string | null>(null)
+  const sending = useRef(false)
   const [documents, setDocuments] = useState<DocumentCount>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const email = partnership.representative_email?.trim() ?? ''
@@ -62,11 +68,40 @@ export function PartnershipInvitationDialog({
 
   const ready = validRecipient && documents.status === 'loaded'
 
+  async function send() {
+    if (!review || !ready || sending.current || sendError) return
+    sending.current = true
+    setBusy(true)
+    try {
+      // Re-read the partnership before queueing to catch stale recipients and
+      // changed commercial details. The RPC remains the authorization boundary.
+      const fresh = await getEventPartnership(event.id, partnership.id)
+      if (fresh.error || !fresh.data || fresh.data.status !== 'draft' ||
+          fresh.data.updated_at !== partnership.updated_at ||
+          fresh.data.representative_email?.trim().toLowerCase() !== email.toLowerCase()) {
+        setSendError('The partnership could not be verified as the same draft. Close this review and refresh the details before sending.')
+        return
+      }
+      const result = await inviteRepresentative(partnership.id, email)
+      if (result.error) {
+        setSendError(result.error + ' Refresh the partnership before attempting again.')
+        return
+      }
+      await onChanged()
+    } catch {
+      setSendError('Could not confirm the result. Refresh the partnership and check invitation history before trying again.')
+    } finally {
+      sending.current = false
+      setBusy(false)
+    }
+  }
+
   return (
     <SheetDialog
       title={review ? 'Review invitation' : 'Send partnership invitation'}
-      subtitle={review ? 'Review the saved details before sending becomes available.' : 'Prepare an invitation for this event partnership.'}
-      onClose={onClose}
+      subtitle={review ? 'Confirm the recipient and current partnership details.' : 'Prepare an invitation for this event partnership.'}
+      busy={busy}
+      onClose={() => { if (!sending.current) onClose() }}
     >
       <div className="space-y-5">
         <div className="flex items-start gap-3">
@@ -149,15 +184,17 @@ export function PartnershipInvitationDialog({
           <div className="min-w-0 space-y-1 text-sm">
             <p className="font-medium text-gray-900">What happens next?</p>
             <p className="text-gray-600">A sent invitation will await the representative's response. Internal documents remain private; shared documents are subject to partnership access rules.</p>
-            {review && <p role="status" className="font-medium text-gray-700">Preview only. Sending is not enabled yet. Nothing has been sent or saved by this dialog.</p>}
+            {review && <p className="font-medium text-gray-700">Sending queues an email and moves this draft to Invited. Delivery is tracked separately. The recipient reviews the current saved terms, not an immutable copy.</p>}
           </div>
         </div>
 
+        {sendError && <p role="alert" className="text-sm text-error-700">{sendError}</p>}
         <div className="flex flex-col-reverse gap-2 border-t border-gray-200 pt-4 sm:flex-row sm:justify-end">
           {review ? (
             <>
-              <Button type="button" variant="secondary" onClick={() => setReview(false)}>Back</Button>
-              <Button type="button" onClick={onClose}>Close review</Button>
+              <Button type="button" variant="secondary" disabled={busy || !!sendError} onClick={() => setReview(false)}>Back</Button>
+              {sendError ? <Button type="button" onClick={() => void onChanged()}>Refresh partnership</Button> :
+                <Button type="button" disabled={busy || !ready} onClick={() => void send()}>{busy ? 'Queueing invitation…' : 'Send invitation'}</Button>}
             </>
           ) : (
             <>
