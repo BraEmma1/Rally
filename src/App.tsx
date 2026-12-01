@@ -20,6 +20,7 @@ import OrganizerLayout from '@/components/OrganizerLayout'
 import SponsorLayout from '@/components/SponsorLayout'
 import SponsorHomePage from '@/pages/sponsor/SponsorHomePage'
 import SponsorPartnershipsPage from '@/pages/sponsor/SponsorPartnershipsPage'
+import PartnerInvitationPage from '@/pages/sponsor/PartnerInvitationPage'
 import LoginPage from '@/pages/auth/LoginPage'
 import SignUpPage from '@/pages/auth/SignUpPage'
 import ForgotPasswordPage from '@/pages/auth/ForgotPasswordPage'
@@ -245,6 +246,9 @@ export default function App() {
           verification signs the user in, and the page routes them onward. */}
       <Route path="/auth/callback" element={<AuthCallbackPage />} />
       <Route path="/p/:id" element={<PublicProfilePage />} />
+      {/* The email link is public, but the page reads terms only for a signed-in,
+          active recipient; the invitation RPCs enforce confirmed email ownership. */}
+      <Route path="/partner/invitations" element={<PartnerInvitationPage />} />
 
       {/* Pending approval, suspended, vendor, sponsor, or a missing account
           record. Any signed-in user may reach it; it redirects them onward if

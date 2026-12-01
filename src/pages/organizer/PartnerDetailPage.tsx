@@ -63,6 +63,8 @@ import { PartnerObligationList } from '@/components/organizer/PartnerObligationL
 import { EvidenceItems } from '@/components/organizer/PartnerEvidence'
 import { PartnershipDocumentsPanel } from '@/components/organizer/PartnershipDocumentsPanel'
 import { ConfirmDialog } from '@/components/organizer/SheetDialog'
+import { PartnershipInvitationDialog } from '@/components/organizer/PartnershipInvitationDialog'
+import { PartnershipInvitationPanel } from '@/components/organizer/PartnershipInvitationPanel'
 
 // ---------------------------------------------------------------------------
 // One partner's private workspace: who they are, what was agreed, and how much
@@ -192,6 +194,7 @@ export default function PartnerDetailPage() {
 
   const [tab, setTab] = useState<Tab>('overview')
   const [editOpen, setEditOpen] = useState(false)
+  const [invitationFor, setInvitationFor] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<'delete' | PartnershipStatus | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -254,6 +257,11 @@ export default function PartnerDetailPage() {
   useEffect(() => {
     if (allowed) void load()
   }, [load, allowed])
+
+  // Close preparation on a route change, even when React reuses this page.
+  useEffect(() => {
+    setInvitationFor(null)
+  }, [eventId, partnershipId])
 
   /** Reload only the partnership's contents, keeping the current tab. */
   const reloadContents = useCallback(async () => {
@@ -375,6 +383,9 @@ export default function PartnerDetailPage() {
   const money = formatMoney(partnership.value_amount, partnership.value_currency)
   const transitions = allowedStatusTransitions(partnership.status)
   const canDeleteDraft = editable && partnership.status === 'draft'
+  // Preparing an invitation requires the correct event, a writable draft and
+  // a complete set of loaded partnership details.
+  const canPrepareInvitation = canDeleteDraft && !error && event.id === eventId && partnership.id === partnershipId
   const hasOverflowActions = (editable && transitions.length > 0) || canDeleteDraft
   const TABS: { key: Tab; label: string; icon: ReactNode; count?: number }[] = [
     { key: 'overview', label: 'Overview', icon: <LayoutGrid className="h-4 w-4" aria-hidden="true" /> },
@@ -543,7 +554,13 @@ export default function PartnerDetailPage() {
             there is no "View partner profile" button: the only real
             destination from here is the edit flow. */}
         {editable && (
-          <div className="hidden shrink-0 items-center gap-2 sm:flex">
+          <div className="hidden max-w-full flex-wrap items-center justify-end gap-2 sm:flex">
+            {canPrepareInvitation && (
+              <Button disabled={busy} onClick={() => setInvitationFor(partnership.id)}>
+                <Mail className="h-4 w-4" aria-hidden="true" />
+                Send invitation
+              </Button>
+            )}
             <Button variant="outline" onClick={() => setEditOpen(true)}>
               <Pencil className="h-4 w-4" aria-hidden="true" />
               Edit partner
@@ -563,7 +580,13 @@ export default function PartnerDetailPage() {
 
       {/* Mobile primary action. */}
       {editable && (
-        <div className="flex items-center gap-2 sm:hidden">
+        <div className="flex flex-wrap items-center gap-2 sm:hidden">
+          {canPrepareInvitation && (
+            <Button className="w-full" disabled={busy} onClick={() => setInvitationFor(partnership.id)}>
+              <Mail className="h-4 w-4" aria-hidden="true" />
+              Send invitation
+            </Button>
+          )}
           <Button variant="outline" className="flex-1" onClick={() => setEditOpen(true)}>
             <Pencil className="h-4 w-4" aria-hidden="true" />
             Edit partner
@@ -642,6 +665,13 @@ export default function PartnerDetailPage() {
 
           <div className="grid gap-4 lg:grid-cols-3">
             <div className="space-y-4 lg:col-span-2">
+              <PartnershipInvitationPanel
+                key={partnership.id}
+                partnershipId={partnership.id}
+                status={partnership.status}
+                editable={editable && !error}
+                onChanged={load}
+              />
               <Card>
                 <CardHeader className="flex flex-row items-center justify-between gap-2">
                   <CardTitle>Partnership information</CardTitle>
@@ -890,6 +920,26 @@ export default function PartnerDetailPage() {
           evidenceByObligation={evidenceByObligation}
           editable={editable}
           onReload={reloadContents}
+        />
+      )}
+
+      {canPrepareInvitation && invitationFor === partnership.id && (
+        <PartnershipInvitationDialog
+          key={partnership.id}
+          partnership={partnership}
+          event={event}
+          roles={roles}
+          deliverableCount={owed.length}
+          requirementCount={required.length}
+          onClose={() => setInvitationFor(null)}
+          onChanged={async () => {
+            setInvitationFor(null)
+            await load()
+          }}
+          onEdit={() => {
+            setInvitationFor(null)
+            setEditOpen(true)
+          }}
         />
       )}
 
