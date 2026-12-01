@@ -257,6 +257,11 @@ export default function PartnerDetailPage() {
     if (allowed) void load()
   }, [load, allowed])
 
+  // Close preparation on a route change, even when React reuses this page.
+  useEffect(() => {
+    setInvitationFor(null)
+  }, [eventId, partnershipId])
+
   /** Reload only the partnership's contents, keeping the current tab. */
   const reloadContents = useCallback(async () => {
     if (!partnershipId || !eventId) return
