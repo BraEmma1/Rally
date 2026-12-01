@@ -65,6 +65,9 @@ function reset(over = {}) {
     documentsFail: false,
     partnershipInvitations: [],
     inviteError: false,
+    recipientOffer: null,
+    recipientTerms: [],
+    eligibleSponsors: [],
     insertFk: false, // the next partnership insert fails on the package foreign key
     packageReadDelayMs: 0, // slows reading the package table (the read made when one is chosen)
     ...over,
@@ -140,6 +143,20 @@ async function wire(ctx) {
         if (state.packagesFail) return json(400, err('XX000', 'boom'))
         return json(200, listPackages(body.target_event_id))
       }
+      if (name === 'my_partnership_invitation') return json(200, state.recipientOffer?.invitation_id === body.invitation_id ? [state.recipientOffer] : [])
+      if (name === 'my_partnership_invitation_obligations') return json(200, state.recipientOffer?.invitation_id === body.invitation_id ? state.recipientTerms : [])
+      if (name === 'my_eligible_sponsor_organizations') return json(200, state.eligibleSponsors)
+      if (name === 'accept_partnership_invitation_with_organization' || name === 'create_sponsor_organization_for_partnership_invitation') {
+        state.recipientOffer.invitation_status = 'accepted'
+        state.recipientOffer.partnership_status = 'active'
+        return json(200, 'org-sponsor')
+      }
+      if (name === 'decline_partnership_invitation') {
+        state.recipientOffer.invitation_status = 'declined'
+        state.recipientOffer.partnership_status = 'draft'
+        state.recipientOffer.terms_visible = false
+        return json(200, null)
+      }
       if (name === 'list_partnership_invitations') return json(200, state.partnershipInvitations.filter((row) => row.partnership_id === body.target_partnership_id))
       if (name === 'invite_partnership_representative') {
         if (state.inviteError) return json(400, err('XX000', 'Could not queue invitation'))
@@ -203,13 +220,13 @@ function rec(group, name, pass, detail = '') {
 
 ;(async () => {
   const browser = await launchBrowser()
-  async function open(url, { w = 1440, h = 900, touch = false } = {}) {
+  async function open(url, { w = 1440, h = 900, touch = false, signedOut = false } = {}) {
     const ctx = await browser.newContext({ viewport: { width: w, height: h }, ...(touch ? { hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : {}) })
     const page = await ctx.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(String(e)))
     page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|net::ERR/.test(m.text())) errors.push(m.text()) })
-    await ctx.addInitScript(([uid]) => {
+    if (!signedOut) await ctx.addInitScript(([uid]) => {
       const session = { access_token: btoa(JSON.stringify({ alg: 'none', typ: 'JWT' })) + '.' + btoa(JSON.stringify({ sub: uid, exp: 4102444800, role: 'authenticated' })) + '.fake', refresh_token: 'r', token_type: 'bearer', expires_in: 3600, expires_at: 4102444800, user: { id: uid, aud: 'authenticated', role: 'authenticated', email: 'o@example.test', app_metadata: {}, user_metadata: {} } }
       localStorage.setItem('sb-localhost-auth-token', JSON.stringify(session))
     }, [UID])
@@ -755,6 +772,52 @@ function rec(group, name, pass, detail = '') {
     await button(review, 'Send invitation').click()
     rec(g, 'failed send is not reported as success', await appears(review.getByRole('alert')) && state.partnerships[0].status === 'draft')
     rec(g, 'failed send requires a refresh rather than an immediate retry', await appears(button(review, 'Refresh partnership')) && (await button(review, 'Send invitation').count()) === 0)
+    await ctx.close()
+  }
+
+  // ================= Recipient email link and authorized projections =============
+  {
+    const g = 'recipient signed out'
+    reset()
+    const { page, ctx } = await open('/partner/invitations?invitation=inv-1', { signedOut: true })
+    rec(g, 'email link opens sign-in guidance instead of a missing route', await appears(page.getByRole('link', { name: 'Sign in', exact: true })) &&
+      await appears(page.getByText(/reopen the original invitation link/)))
+    rec(g, 'signed-out recipient never requests private offer data', !log.rpcs.some((x) => x.name === 'my_partnership_invitation'))
+    await ctx.close()
+  }
+  {
+    const g = 'recipient unauthorized'
+    reset()
+    const { page, ctx } = await open('/partner/invitations?invitation=wrong-id')
+    rec(g, 'zero rows produce generic unavailable state', await appears(page.getByText(/not available for this account/)))
+    rec(g, 'no terms or acceptance requested for unavailable invitation', !log.rpcs.some((x) => x.name === 'my_partnership_invitation_obligations' || x.name === 'my_eligible_sponsor_organizations'))
+    await ctx.close()
+  }
+  for (const mode of ['existing', 'new', 'decline']) {
+    const g = 'recipient ' + mode
+    reset({
+      recipientOffer: {
+        invitation_id: 'inv-1', invitation_status: 'pending', is_expired: false, invited_email: 'o@example.test',
+        expires_at: '2099-01-01T00:00:00Z', organizer_organization_name: 'Event Host', event_name: 'Alpha Summit',
+        event_start_date: '2027-03-01', event_end_date: null, event_location: 'Accra', event_archived: false,
+        partnership_status: 'invited', company_name: 'Example Sponsor', tier_label: 'Gold', roles: ['sponsor'],
+        terms_visible: true, value_amount: 25000, value_currency: 'GHS',
+      },
+      recipientTerms: [{ id: 'term-1', direction: 'organizer_to_partner', title: 'Logo on programme', description: null, quantity: null, due_date: null }],
+      eligibleSponsors: mode === 'existing' ? [{ organization_id: 'org-sponsor', name: 'Example Sponsor', my_role: 'owner' }] : [],
+    })
+    const { page, ctx } = await open('/partner/invitations?invitation=inv-1')
+    rec(g, 'review shows projected terms', await appears(page.getByText('Logo on programme', { exact: true })))
+    rec(g, 'no document or private partnership reads before acceptance',
+      !log.rpcs.some((x) => x.name === 'get_partnership_documents'))
+    if (mode === 'new') await page.getByLabel('Organization name', { exact: true }).fill('Example Sponsor')
+    const declining = mode === 'decline'
+    await button(page, declining ? 'Decline invitation' : 'Accept invitation').click()
+    const confirm = page.getByRole('dialog', { name: declining ? 'Decline invitation?' : 'Accept invitation?' })
+    await button(confirm, declining ? 'Decline' : 'Accept').click()
+    rec(g, 'explicit response uses the matching backend RPC', log.rpcs.some((x) => x.name === (declining ? 'decline_partnership_invitation' : mode === 'new' ? 'create_sponsor_organization_for_partnership_invitation' : 'accept_partnership_invitation_with_organization') && x.body.invitation_id === 'inv-1') ||
+      await appears(page.getByText(declining ? 'This invitation is no longer open for a response.' : 'This invitation has been accepted.')))
+    rec(g, 'answered invitation has no second response action', await gone(button(page, 'Accept invitation')))
     await ctx.close()
   }
 
