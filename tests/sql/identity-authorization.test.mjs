@@ -316,6 +316,148 @@ const newSponsor = (await as(U.rep, `SELECT create_sponsor_organization_for_part
 ok('accepting by creating a sponsor organization makes the caller its owner and links it', (await memberRole(newSponsor, U.rep)) === 'owner' && (await pStatus(P4)).sponsor_organization_id === newSponsor)
 ok('...a sponsor organization created this way is approved (organizer\'s invitation vouches for it)', (await one(`SELECT approval_status, org_type FROM organizations WHERE id = $1`, [newSponsor])).approval_status === 'approved')
 
+
+/* Recipient RPCs must enforce the same access rules with or without the UI. */
+const hardeningRecipient = await user('hardening-sponsor@t.test')
+const hardeningUnconfirmed = await user('hardening-unconfirmed@t.test', { confirmed: false })
+await addMember(SPONSOR_ORG, hardeningRecipient, 'admin')
+
+async function hardeningOffer(email = 'hardening-sponsor@t.test') {
+  const id = await partnership('Hardening fixture')
+  await as(U.owner, `UPDATE event_partnerships
+    SET tier_label = 'Gold', value_amount = 1200, value_currency = 'USD', internal_notes = 'Private'
+    WHERE id = $1`, [id])
+  const obligation = (await as(U.owner, `INSERT INTO event_partnership_obligations
+    (partnership_id, event_id, direction, title) VALUES ($1, $2, 'organizer_to_partner', 'Logo') RETURNING id`, [id, EV])).rows[0].id
+  await as(U.owner, `SELECT set_event_partnership_roles($1, ARRAY['sponsor']::text[])`, [id])
+  const invitation = await pInvite(U.owner, id, email)
+  if (typeof invitation !== 'string') throw new Error(invitation.error)
+  return { id, invitation, obligation }
+}
+
+const readOffer = async (uid, fixture) => (await as(uid, 'SELECT * FROM my_partnership_invitation($1)', [fixture.invitation])).rows[0]
+const readObligations = async (uid, fixture) => (await as(uid, 'SELECT * FROM my_partnership_invitation_obligations($1)', [fixture.invitation])).rows
+const listPending = async (uid, fixture) => (await as(uid, 'SELECT invitation_id FROM my_pending_partnership_invitations()')).rows.some(r => r.invitation_id === fixture.invitation)
+const eligibleOrgs = (uid, fixture) => as(uid, 'SELECT organization_id FROM my_eligible_sponsor_organizations($1)', [fixture.invitation])
+const declineOffer = (uid, fixture) => err(uid, 'SELECT decline_partnership_invitation($1)', [fixture.invitation])
+const hiddenTerms = (row) => row?.terms_visible === false &&
+  row.value_amount === null && row.value_currency === null && row.tier_label === null && row.roles.length === 0
+
+async function invitationState({ id, invitation }) {
+  return JSON.stringify(await one(`SELECT
+    (SELECT to_jsonb(i) FROM event_partnership_invitations i WHERE i.id = $1) AS invitation,
+    (SELECT to_jsonb(p) FROM event_partnerships p WHERE p.id = $2) AS partnership,
+    (SELECT jsonb_agg(q ORDER BY q.id) FROM partnership_invitation_emails q WHERE q.invitation_id = $1) AS queue`,
+  [invitation, id]))
+}
+
+async function deniedDecline(label, uid, fixture) {
+  const before = await invitationState(fixture)
+  const error = await declineOffer(uid, fixture)
+  ok(label + ' decline is rejected without changing invitation, partnership or queue',
+    refused(error) && await invitationState(fixture) === before, error)
+}
+
+async function checkHidden(label, fixture) {
+  ok(label + ' retains metadata but masks tier, roles, value, currency and obligations',
+    hiddenTerms(await readOffer(hardeningRecipient, fixture)) &&
+    (await readObligations(hardeningRecipient, fixture)).length === 0)
+  ok(label + ' is absent from pending offers and cannot list sponsor candidates',
+    !(await listPending(hardeningRecipient, fixture)) &&
+    refused(await err(hardeningRecipient, 'SELECT * FROM my_eligible_sponsor_organizations($1)', [fixture.invitation])))
+}
+
+const validOffer = await hardeningOffer()
+const projected = await readOffer(hardeningRecipient, validOffer)
+ok('active confirmed recipient can read live terms, obligations, and only eligible sponsors',
+  projected.terms_visible && projected.tier_label === 'Gold' && projected.roles.join() === 'sponsor' &&
+  Number(projected.value_amount) === 1200 && projected.value_currency === 'USD' &&
+  (await readObligations(hardeningRecipient, validOffer)).length === 1 &&
+  (await eligibleOrgs(hardeningRecipient, validOffer)).rows.map(r => r.organization_id).join() === SPONSOR_ORG &&
+  await listPending(hardeningRecipient, validOffer))
+ok('offer projection omits private notes and fulfillment evidence',
+  !('internal_notes' in projected) &&
+  !('completed_by' in (await readObligations(hardeningRecipient, validOffer))[0]))
+const unconfirmedOffer = await hardeningOffer('hardening-unconfirmed@t.test')
+for (const [label, uid, fixture] of [['wrong email', U.attendee, validOffer], ['unconfirmed email', hardeningUnconfirmed, unconfirmedOffer]]) {
+  ok(label + ' has no offer, obligations, pending listings or sponsor candidates',
+    !(await readOffer(uid, fixture)) && !(await listPending(uid, fixture)) &&
+    (await readObligations(uid, fixture)).length === 0 &&
+    refused(await err(uid, 'SELECT * FROM my_eligible_sponsor_organizations($1)', [fixture.invitation])))
+  await deniedDecline(label, uid, fixture)
+}
+
+for (const status of ['suspended', 'pending_approval']) {
+  const inactiveOffer = await hardeningOffer()
+  await setAccount(hardeningRecipient, 'attendee', status)
+  ok(status + ' cannot read offer, obligations, pending list or sponsor candidates',
+    !(await readOffer(hardeningRecipient, inactiveOffer)) &&
+    (await readObligations(hardeningRecipient, inactiveOffer)).length === 0 &&
+    !(await listPending(hardeningRecipient, inactiveOffer)) &&
+    refused(await err(hardeningRecipient, 'SELECT * FROM my_eligible_sponsor_organizations($1)', [inactiveOffer.invitation])))
+  await deniedDecline(status, hardeningRecipient, inactiveOffer)
+  await setAccount(hardeningRecipient, 'attendee')
+}
+
+const expiredOffer = await hardeningOffer()
+await sup(`UPDATE event_partnership_invitations SET expires_at = now() - interval '1 minute' WHERE id = $1`, [expiredOffer.invitation])
+await checkHidden('expired', expiredOffer)
+await deniedDecline('expired', hardeningRecipient, expiredOffer)
+
+const archivedOffer = await hardeningOffer()
+await sup('UPDATE events SET archived_at = now() WHERE id = $1', [EV])
+await checkHidden('archived event', archivedOffer)
+await deniedDecline('archived event', hardeningRecipient, archivedOffer)
+await sup('UPDATE events SET archived_at = NULL WHERE id = $1', [EV])
+
+const noLongerInvited = await hardeningOffer()
+await sup('SET session_replication_role = replica')
+await sup("UPDATE event_partnerships SET status = 'draft' WHERE id = $1", [noLongerInvited.id])
+await sup('SET session_replication_role = origin')
+await checkHidden('partnership no longer invited', noLongerInvited)
+await deniedDecline('partnership no longer invited', hardeningRecipient, noLongerInvited)
+
+const revokedOffer = await hardeningOffer()
+await as(U.owner, 'SELECT revoke_partnership_invitation($1)', [revokedOffer.invitation])
+await checkHidden('revoked', revokedOffer)
+await deniedDecline('revoked', hardeningRecipient, revokedOffer)
+
+const declinedOffer = await hardeningOffer('owner2@t.test')
+ok('an active confirmed organizer can decline without sponsor compatibility',
+  (await declineOffer(U.owner2, declinedOffer)) === null &&
+  (await pStatus(declinedOffer.id)).status === 'draft' &&
+  Number((await one('SELECT value_amount FROM event_partnerships WHERE id = $1', [declinedOffer.id])).value_amount) === 1200)
+ok('declined invitation has historical metadata only',
+  hiddenTerms(await readOffer(U.owner2, declinedOffer)) &&
+  (await readObligations(U.owner2, declinedOffer)).length === 0)
+await deniedDecline('declined', U.owner2, declinedOffer)
+
+const acceptedOffer = await hardeningOffer()
+await as(U.owner, `INSERT INTO event_partnership_obligation_evidence
+  (obligation_id, partnership_id, event_id, kind, note)
+  VALUES ($1, $2, $3, 'note', 'Organizer-only evidence')`, [acceptedOffer.obligation, acceptedOffer.id, EV])
+for (const visibility of ['shared', 'internal']) {
+  await as(U.owner, `INSERT INTO event_partnership_documents
+    (partnership_id, event_id, title, storage_path, original_filename, mime_type, file_size, visibility)
+    VALUES ($1,$2,$3,$4,'test.pdf','application/pdf',4,$3)`, [acceptedOffer.id, EV, visibility, acceptedOffer.id + '/' + visibility + '.pdf'])
+}
+const docs = () => as(hardeningRecipient, 'SELECT visibility FROM get_partnership_documents($1)', [acceptedOffer.id])
+ok('recipient has no documents before acceptance', (await docs()).rows.length === 0)
+ok('matching sponsor administrator can accept for their existing sponsor organization',
+  (await pAccept(hardeningRecipient, acceptedOffer.invitation, SPONSOR_ORG)) === null)
+ok('accepted member sees current terms and shared documents only',
+  (await readOffer(hardeningRecipient, acceptedOffer)).terms_visible &&
+  (await readObligations(hardeningRecipient, acceptedOffer)).length === 1 &&
+  (await docs()).rows.map(r => r.visibility).join() === 'shared')
+ok('accepted member cannot read raw partnership notes or evidence',
+  (await as(hardeningRecipient, 'SELECT internal_notes FROM event_partnerships WHERE id = $1', [acceptedOffer.id])).rows.length === 0 &&
+  (await as(hardeningRecipient, 'SELECT id FROM event_partnership_obligation_evidence WHERE partnership_id = $1', [acceptedOffer.id])).rows.length === 0)
+await deniedDecline('accepted', hardeningRecipient, acceptedOffer)
+await sup('DELETE FROM organization_members WHERE organization_id = $1 AND user_id = $2', [SPONSOR_ORG, hardeningRecipient])
+await checkHidden('former sponsor member with accepted invitation', acceptedOffer)
+ok('former sponsor member loses shared document access', (await docs()).rows.length === 0)
+
+
 // ---- 7. suspension and removed membership ---------------------------------
 await setAccount(U.suspAdmin, 'attendee', 'suspended')
 ok('a suspended admin cannot invite through the RPC', refused((await invite(U.suspAdmin, ORG, 's1@t.test')).error ?? null, /not active/))
