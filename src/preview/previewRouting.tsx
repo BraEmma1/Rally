@@ -15,7 +15,7 @@ export function usePreviewPath() {
       return sampleDepartmentsPath + to.slice(departmentsPath.length)
     }
     if (!context?.unified) return to
-    if (to === '/organizer/team') return to + '?view=sample'
+    if (to === '/organizer/team') return liveDepartmentsEnabled ? to + '/sample' : to + '?view=sample'
     if (to.startsWith('/organizer/team/')) return to.replace('/organizer/team/', '/organizer/team/sample/')
     const target = /^\/organizer\/events\/sample\/([^?/#]+)(\?.*)?$/.exec(to)
     if (target && context.state.status === 'ready') {

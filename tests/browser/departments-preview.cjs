@@ -33,6 +33,7 @@ const orgAlpha = liveDepartmentsFixture ? '42000000-0000-4000-8000-000000000011'
 const orgBeta = liveDepartmentsFixture ? '42000000-0000-4000-8000-000000000012' : 'review-shell-beta'
 const liveMember = '42000000-0000-4000-8000-000000000020'
 const departmentEvent = '42000000-0000-4000-8000-000000000030'
+const individualEvent = '42000000-0000-4000-8000-000000000031'
 const departmentRows = []
 const departmentMembers = []
 const departmentEvents = []
@@ -48,7 +49,7 @@ const liveEvents = [
   liveEvent('fixture-event-one', 'Live Summit'), liveEvent('fixture-event-two', 'Live Forum'),
   liveEvent('fixture-event-private', 'Private fixture event'),
   liveEvent('fixture-event-beta', 'Live Expo', orgBeta),
-  ...(liveDepartmentsFixture ? [liveEvent(departmentEvent, 'Live departments event')] : []),
+  ...(liveDepartmentsFixture ? [liveEvent(departmentEvent, 'Live departments event'), liveEvent(individualEvent, 'Live individual event')] : []),
 ]
 const shellReadRpcs = new Set([
   'organization_member_directory',
@@ -134,7 +135,8 @@ async function fixture(pageContext, seedSession = true) {
     if (liveDepartmentsFixture && method === 'GET' && name.startsWith('organization_department')) {
       if (departmentApiUnavailable) return intercept.fulfill({ status: 404, headers, json: { code: 'PGRST205', message: 'Department schema unavailable' } })
       const rows = name === 'organization_departments' ? departmentRows : name === 'organization_department_members' ? departmentMembers : departmentEvents
-      return respond(rows.filter((row) => url.searchParams.get('organization_id') === 'eq.' + row.organization_id))
+      return respond(rows.filter((row) => url.searchParams.get('organization_id') === 'eq.' + row.organization_id &&
+        (!url.searchParams.has('user_id') || url.searchParams.get('user_id') === 'eq.' + row.user_id)))
     }
     if (liveDepartmentsFixture && name === 'change_organization_department' && method === 'POST') {
       const body = req.postDataJSON()
@@ -181,9 +183,10 @@ async function fixture(pageContext, seedSession = true) {
       if (name === 'event_activity_counts') return respond([{ registrations: 14, checked_in: 10 }])
       if (['get_event_registration_counts', 'event_attendee_list', 'event_invitation_list'].includes(name)) return respond([])
       if (name === 'organization_member_directory') return respond([{
-        user_id: liveDepartmentsFixture ? liveMember : uid, role: 'owner', created_at: '2026-01-01', full_name: 'Live Fixture Member',
-        job_title: 'Organizer', company: 'Fixture Workspace', photo_url: '', is_self: true,
-      }])
+        user_id: liveDepartmentsFixture ? liveMember : uid, role: liveDepartmentsFixture ? 'manager' : 'owner', created_at: '2026-01-01', full_name: 'Live Fixture Member',
+        job_title: 'Organizer', company: 'Fixture Workspace', photo_url: '', is_self: !liveDepartmentsFixture,
+      }, ...(liveDepartmentsFixture ? [{ user_id: uid, role: 'owner', created_at: '2026-01-01',
+        full_name: 'Fixture Organizer', is_self: true }] : [])])
     }
     if (unifiedFixture && method === 'PATCH' && name === 'events' && url.searchParams.get('id') === 'eq.fixture-event-one') {
       const body = req.postDataJSON()
@@ -203,6 +206,7 @@ async function fixture(pageContext, seedSession = true) {
       const rows = name === 'user_accounts' ? [{ user_id: id, account_type: 'organizer', status: 'active' }]
         : name === 'profiles' ? [{ id, full_name: id === uid2 ? 'Second Fixture Organizer' : 'Fixture Organizer',
             email: 'fixture@example.test', photo_url: '', job_title: 'Organizer', company: 'Shell Fixture' }]
+        : liveDepartmentsFixture && name === 'event_team' ? [{ user_id: liveMember, event_id: individualEvent }]
         : unifiedFixture && name === 'events' ? liveEvents.filter((row) => [...url.searchParams].every(([key, value]) =>
             !value.startsWith('eq.') || String(row[key]) === value.slice(3)))
         : []
@@ -1467,6 +1471,27 @@ async function liveDepartmentInteractions() {
   assert.ok(departmentWrites.some(({ p_action }) => p_action === 'add-events'))
   done('real member and event pickers, responsibilities and leadership')
 
+  await nav('Team').click()
+  const openStaff = async () => {
+    await button(main(page).getByRole('row').filter({ hasText: 'Live Fixture Member' }), 'Manage').click()
+    return dialog(page, 'Live Fixture Member')
+  }
+  let staff = await openStaff()
+  const staffDepartments = () => staff.getByRole('region', { name: 'Departments' })
+  await staffDepartments().getByText('Department lead', { exact: true }).waitFor()
+  await staffDepartments().getByText('Escalate venue issues', { exact: true }).waitFor()
+  await staffDepartments().getByText(/Department events.*Live departments event/).waitFor()
+  await staff.getByRole('region', { name: 'Individual event assignments' }).getByText('Live individual event', { exact: true }).waitFor()
+  await button(staffDepartments(), 'Edit responsibility for ' + name).click()
+  await staffDepartments().getByLabel('Individual responsibility').fill('Coordinate venue escalations')
+  await button(staffDepartments(), 'Save responsibility').click()
+  await staffDepartments().getByText('Responsibility updated.', { exact: true }).waitFor()
+  await staffDepartments().getByRole('link', { name, exact: true }).click()
+  await tab(page, 'Members').click()
+  await main(page).getByText(/Coordinate venue escalations/).waitFor()
+  await tab(page, 'Events').click()
+  done('live staff detail, individual event access, and responsibility changes shared with Departments')
+
   await button(page, 'Archive').click()
   await button(form('Archive department?'), 'Archive department').click()
   await button(page, 'Restore').waitFor()
@@ -1479,6 +1504,21 @@ async function liveDepartmentInteractions() {
   await button(page, 'Remove Live Fixture Member').click()
   await button(form('Remove department member?'), 'Remove member').click()
   await main(page).getByText('Member removed. The department lead is now unassigned.', { exact: true }).waitFor()
+
+  await nav('Team').click()
+  staff = await openStaff()
+  await staffDepartments().getByText('No department memberships.', { exact: true }).waitFor()
+  await staffDepartments().getByLabel('Add to department').selectOption({ label: name })
+  await staffDepartments().getByLabel('Responsibility (optional)').fill('Restore service desk coverage')
+  await button(staffDepartments(), 'Add department membership').click()
+  await staffDepartments().getByText('Restore service desk coverage', { exact: true }).waitFor()
+  await button(staffDepartments(), 'Remove from ' + name).click()
+  await button(form('Remove department membership?'), 'Remove membership').click()
+  await staffDepartments().getByText('No department memberships.', { exact: true }).waitFor()
+  await staff.getByRole('region', { name: 'Individual event assignments' }).getByText('Live individual event', { exact: true }).waitFor()
+  await button(staff, 'Close dialog').click()
+  done('Team adds and removes department membership while individual event access remains intact')
+  await nav('Departments').click()
 
   const switcher = page.getByRole('button', { name: /Switch workspace.*Review Workspace Alpha/ }).first()
   await switcher.click()

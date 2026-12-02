@@ -1,5 +1,6 @@
+import { liveDepartmentsEnabled } from '@/lib/departmentPreview'
 import { useEffect, type ReactNode } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { useOrganizer } from '@/context/OrganizerContext'
 import { Button } from '@/components/ui/Button'
 import { LoadingState } from '@/components/ui/States'
@@ -58,12 +59,14 @@ export function UnifiedDashboard() {
 
 export function UnifiedTeam() {
   const { personId } = useParams()
+  const { pathname } = useLocation()
   const [params] = useSearchParams()
-  const sample = !!personId || params.get('view') === 'sample'
+  const sample = pathname.startsWith('/organizer/team/sample') || !!personId || (!liveDepartmentsEnabled && params.get('view') === 'sample')
+  if (liveDepartmentsEnabled && !sample) return <TeamPage />
   return <div className="space-y-5">
     <nav aria-label="Team views" className="flex flex-wrap gap-1 border-b border-gray-200 pb-2">
       <Link to="/organizer/team" className={toggleStyle(!sample)} aria-current={!sample ? 'page' : false}>Organization members</Link>
-      <Link to="/organizer/team?view=sample" className={toggleStyle(sample)} aria-current={sample ? 'page' : false}>Sample staffing</Link>
+      <Link to={liveDepartmentsEnabled ? '/organizer/team/sample' : '/organizer/team?view=sample'} className={toggleStyle(sample)} aria-current={sample ? 'page' : false}>Sample staffing</Link>
     </nav>
     {sample ? <SampleSection><OperationsPreview module="team" /></SampleSection> : <TeamPage />}
   </div>

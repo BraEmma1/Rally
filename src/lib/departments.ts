@@ -51,26 +51,23 @@ async function allRows<T>(read: (from: number, to: number) => PromiseLike<{
   }
 }
 
-export async function loadDepartmentWorkspace(organizationId: string, role: OrgRole): Promise<DepartmentWorkspace> {
-  if (!uuid.test(organizationId)) throw new DepartmentAccessError('The selected organization is unavailable.')
-  const manages = canManageDepartments(role)
-  const [departments, members, assignments, peopleResult, eventsResult] = await Promise.all([
+export async function loadDepartmentRecords(organizationId: string, role: OrgRole, personId?: string): Promise<DepartmentWorkspace['departments']> {
+  if (!uuid.test(organizationId) || (personId && !uuid.test(personId))) {
+    throw new DepartmentAccessError('The selected organization or member is unavailable.')
+  }
+  const [departments, members, assignments] = await Promise.all([
     allRows<DatabaseDepartment>((from, to) => supabase.from('organization_departments')
       .select('id,organization_id,name,description,responsibilities,archived_at').eq('organization_id', organizationId).order('id').range(from, to)),
-    manages ? allRows<DatabaseMember>((from, to) => supabase.from('organization_department_members')
-      .select('department_id,user_id,responsibility,is_lead').eq('organization_id', organizationId).order('department_id').order('user_id').range(from, to)) : [],
+    canManageDepartments(role) ? allRows<DatabaseMember>((from, to) => {
+      let query = supabase.from('organization_department_members')
+        .select('department_id,user_id,responsibility,is_lead').eq('organization_id', organizationId)
+      if (personId) query = query.eq('user_id', personId)
+      return query.order('department_id').order('user_id').range(from, to)
+    }) : [],
     allRows<DatabaseAssignment>((from, to) => supabase.from('organization_department_events')
       .select('department_id,event_id').eq('organization_id', organizationId).order('department_id').order('event_id').range(from, to)),
-    manages ? listMembers(organizationId) : { data: [], error: null },
-    listOrganizationEvents(organizationId, eventListScope(role)),
   ])
-  if (peopleResult.error || eventsResult.error) throw new Error(peopleResult.error ?? eventsResult.error ?? 'Could not load departments.')
-  if (!manages && !eventsResult.data.length) {
-    throw new DepartmentAccessError('You can view departments linked to events you manage. No events are assigned to you in this organization.')
-  }
-  return {
-    organizationId,
-    departments: departments.map((department) => {
+  return departments.map((department) => {
       const roster = members.filter((member) => member.department_id === department.id)
       const lead = roster.find((member) => member.is_lead)
       return {
@@ -82,7 +79,24 @@ export async function loadDepartmentWorkspace(organizationId: string, role: OrgR
         events: assignments.filter((assignment) => assignment.department_id === department.id)
           .map((assignment) => ({ eventId: assignment.event_id })),
       }
-    }),
+    })
+}
+
+export async function loadDepartmentWorkspace(organizationId: string, role: OrgRole): Promise<DepartmentWorkspace> {
+  if (!uuid.test(organizationId)) throw new DepartmentAccessError('The selected organization is unavailable.')
+  const manages = canManageDepartments(role)
+  const [departments, peopleResult, eventsResult] = await Promise.all([
+    loadDepartmentRecords(organizationId, role),
+    manages ? listMembers(organizationId) : { data: [], error: null },
+    listOrganizationEvents(organizationId, eventListScope(role)),
+  ])
+  if (peopleResult.error || eventsResult.error) throw new Error(peopleResult.error ?? eventsResult.error ?? 'Could not load departments.')
+  if (!manages && !eventsResult.data.length) {
+    throw new DepartmentAccessError('You can view departments linked to events you manage. No events are assigned to you in this organization.')
+  }
+  return {
+    organizationId,
+    departments,
     people: peopleResult.data.map((person) => ({
       id: person.user_id, name: person.full_name || 'Organization member', role: memberRoles[person.role],
     })),

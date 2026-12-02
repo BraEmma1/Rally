@@ -362,7 +362,7 @@ export default function App() {
         <Route path="/organizer/partners" element={<PartnersPage />} />
         <Route path="/organizer/partners/:partnerId" element={<OrganizationPartnerPage />} />
         <Route path="/organizer/team" element={UnifiedTeam ? <Suspense fallback={<Spinner />}><UnifiedTeam /></Suspense> : <TeamPage />} />
-        {UnifiedTeam && <Route path="/organizer/team/sample/:personId"
+        {UnifiedTeam && <Route path="/organizer/team/sample/:personId?"
           element={<Suspense fallback={<Spinner />}><UnifiedTeam /></Suspense>} />}
         {UnifiedModule && ([
           ['operations', 'operations'], ['tasks/:taskId?', 'tasks'], ['my-tasks/:personalTaskId?', 'mine'],

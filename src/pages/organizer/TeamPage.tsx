@@ -16,6 +16,8 @@ import { Button } from '@/components/ui/Button'
 import { Input, Label, Select } from '@/components/ui/Input'
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/States'
 import { ConfirmDialog, SheetDialog } from '@/components/organizer/SheetDialog'
+import { StaffDepartments } from '@/components/organizer/StaffDepartments'
+import { liveDepartmentsEnabled } from '@/lib/departmentPreview'
 import { ManagerEventAssignments } from '@/components/organizer/ManagerEventAssignments'
 import { listOrganizationEvents } from '@/lib/events'
 import { eventListScope } from '@/lib/eventAccess'
@@ -240,7 +242,8 @@ export default function TeamPage() {
   const [inviting, setInviting] = useState(false)
   const [inviteError, setInviteError] = useState<string | null>(null)
 
-  const [managing, setManaging] = useState<OrganizationMember | null>(null)
+  const [managingId, setManagingId] = useState<string | null>(null)
+  const managing = members.find((member) => member.user_id === managingId) ?? null
   const [confirmingRemove, setConfirmingRemove] = useState<OrganizationMember | null>(null)
 
   const orgId = organization?.id ?? null
@@ -327,12 +330,6 @@ export default function TeamPage() {
 
   const pending = invitations.filter((i) => i.status === 'pending')
 
-  // The dialog keeps the member as it was when opened; the role select can change
-  // it underneath, so assignment controls follow the refreshed list.
-  const liveManagingRole = managing
-    ? (members.find((m) => m.user_id === managing.user_id)?.role ?? managing.role)
-    : null
-
   const totals = useMemo(() => {
     const admins = members.filter((m) => m.role === 'owner' || m.role === 'admin').length
     const managers = members.filter((m) => m.role === 'manager').length
@@ -377,7 +374,7 @@ export default function TeamPage() {
     const { error: removeError } = await removeMember(orgId, member.user_id)
     if (removeError) setError(removeError)
     setConfirmingRemove(null)
-    setManaging(null)
+    setManagingId(null)
     await load()
     setBusy(null)
   }
@@ -392,7 +389,7 @@ export default function TeamPage() {
   }
 
   function openManage(member: OrganizationMember) {
-    if (manages && canActOnMember(role, member)) setManaging(member)
+    if (manages && (liveDepartmentsEnabled || canActOnMember(role, member))) setManagingId(member.user_id)
   }
 
   const showTeamEmptyState = !loading && members.length <= 1 && members[0]?.is_self
@@ -569,14 +566,14 @@ export default function TeamPage() {
                         </td>
                         <td className="px-4 py-3 text-gray-600">{formatDate(member.created_at)}</td>
                         <td className="px-4 py-3 text-right">
-                          {actionable ? (
+                          {(actionable || (liveDepartmentsEnabled && manages)) ? (
                             <Button
                               variant="secondary"
                               size="sm"
                               disabled={busy === member.user_id}
-                              onClick={() => setManaging(member)}
+                              onClick={() => setManagingId(member.user_id)}
                             >
-                              Manage
+                              {actionable ? 'Manage' : 'View details'}
                             </Button>
                           ) : (
                             <span className="text-xs text-gray-300">—</span>
@@ -598,11 +595,11 @@ export default function TeamPage() {
                   <li key={member.user_id}>
                     <button
                       type="button"
-                      disabled={!actionable}
+                      disabled={!actionable && !(liveDepartmentsEnabled && manages)}
                       onClick={() => openManage(member)}
                       className={cn(
                         'flex w-full items-center gap-3 px-4 py-3 text-left',
-                        actionable && 'active:bg-gray-50'
+                        (actionable || (liveDepartmentsEnabled && manages)) && 'active:bg-gray-50'
                       )}
                     >
                       <MemberInitials member={member} />
@@ -621,7 +618,7 @@ export default function TeamPage() {
                           {access.primary} · {access.hint}
                         </p>
                       </div>
-                      {actionable ? (
+                      {(actionable || (liveDepartmentsEnabled && manages)) ? (
                         <ChevronRight className="h-4 w-4 shrink-0 text-gray-400" />
                       ) : (
                         <span className="text-xs text-gray-300">—</span>
@@ -823,11 +820,11 @@ export default function TeamPage() {
       )}
 
       {/* Manage member dialog */}
-      {managing && (
+      {managing && manages && (
         <SheetDialog
           title={managing.full_name || 'Team member'}
           subtitle={[managing.job_title, managing.company].filter(Boolean).join(' · ') || undefined}
-          onClose={() => setManaging(null)}
+          onClose={() => setManagingId(null)}
         >
           <div className="space-y-4">
             <div className="flex items-center gap-3">
@@ -847,30 +844,32 @@ export default function TeamPage() {
               </div>
             </div>
 
-            <div>
-              <Label htmlFor="manage-role">Role</Label>
-              <Select
-                id="manage-role"
-                value={managing.role}
-                disabled={busy === managing.user_id}
-                onChange={(e) => void handleRoleChange(managing, e.target.value as OrgRole)}
-              >
-                {/* The member's current role stays listed even when this caller
-                    could not assign it, so the select shows the truth. */}
-                {Array.from(new Set([managing.role, ...roleOptions])).map((option) => (
-                  <option
-                    key={option}
-                    value={option}
-                    disabled={!roleOptions.includes(option)}
-                  >
-                    {ORG_ROLE_LABELS[option]}
-                  </option>
-                ))}
-              </Select>
-              <p className="mt-1 text-xs text-gray-500">{ORG_ROLE_DESCRIPTIONS[managing.role]}</p>
-            </div>
+            {canActOnMember(role, managing) && (
+              <div>
+                <Label htmlFor="manage-role">Role</Label>
+                <Select
+                  id="manage-role"
+                  value={managing.role}
+                  disabled={busy === managing.user_id}
+                  onChange={(e) => void handleRoleChange(managing, e.target.value as OrgRole)}
+                >
+                  {/* The member's current role stays listed even when this caller
+                      could not assign it, so the select shows the truth. */}
+                  {Array.from(new Set([managing.role, ...roleOptions])).map((option) => (
+                    <option
+                      key={option}
+                      value={option}
+                      disabled={!roleOptions.includes(option)}
+                    >
+                      {ORG_ROLE_LABELS[option]}
+                    </option>
+                  ))}
+                </Select>
+                <p className="mt-1 text-xs text-gray-500">{ORG_ROLE_DESCRIPTIONS[managing.role]}</p>
+              </div>
+            )}
 
-            {manages && liveManagingRole === 'manager' && (
+            {canActOnMember(role, managing) && managing.role === 'manager' && (
               <ManagerEventAssignments
                 userId={managing.user_id}
                 memberName={managing.full_name}
@@ -878,19 +877,24 @@ export default function TeamPage() {
                 assignedEventIds={assignedEvents ? (assignedEvents[managing.user_id] ?? []) : null}
                 eventsError={eventsError}
                 onChanged={loadAssignments}
+                heading={liveDepartmentsEnabled ? 'Individual event assignments' : undefined}
               />
             )}
 
-            <div className="border-t border-gray-200 pt-4">
-              <Button
-                variant="danger"
-                disabled={busy === managing.user_id}
-                onClick={() => setConfirmingRemove(managing)}
-                className="w-full"
-              >
-                Remove from organization
-              </Button>
-            </div>
+            {liveDepartmentsEnabled && orgId && role && <StaffDepartments key={orgId + ':' + role + ':' + managing.user_id}
+              organizationId={orgId} role={role} member={managing} events={events} eventsError={eventsError} />}
+            {canActOnMember(role, managing) && (
+              <div className="border-t border-gray-200 pt-4">
+                <Button
+                  variant="danger"
+                  disabled={busy === managing.user_id}
+                  onClick={() => setConfirmingRemove(managing)}
+                  className="w-full"
+                >
+                  Remove from organization
+                </Button>
+              </div>
+            )}
           </div>
         </SheetDialog>
       )}

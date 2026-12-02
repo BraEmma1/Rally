@@ -18,6 +18,7 @@ export function ManagerEventAssignments({
   assignedEventIds,
   eventsError,
   onChanged,
+  heading = 'Event access',
 }: {
   userId: string
   memberName: string
@@ -25,6 +26,7 @@ export function ManagerEventAssignments({
   // null: the assignments themselves could not be loaded.
   assignedEventIds: string[] | null
   eventsError: string | null
+  heading?: string
   onChanged: () => Promise<void>
 }) {
   const [busyEventId, setBusyEventId] = useState<string | null>(null)
@@ -58,7 +60,7 @@ export function ManagerEventAssignments({
   return (
     <section aria-labelledby="event-access-heading" className="border-t border-gray-200 pt-4">
       <h3 id="event-access-heading" className="text-sm font-semibold text-gray-900">
-        Event access
+        {heading}
       </h3>
       <p className="mt-0.5 text-xs text-gray-500">
         {who} can only open the events assigned here. Archived events cannot be assigned.
