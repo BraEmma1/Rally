@@ -10,8 +10,8 @@ const { chromium } = require('playwright-core')
 const { launchBrowser } = require('./launch.cjs')
 
 const mode = process.argv[2] || '--test'
-assert.ok(['--test', '--review', '--operations', '--disabled', '--production'].includes(mode), 'Unknown preview test mode')
-const ports = { '--test': 5237, '--production': 5238, '--disabled': 5239, '--operations': 5240, '--review': 5241 }
+assert.ok(['--test', '--review', '--operations', '--finance', '--disabled', '--production'].includes(mode), 'Unknown preview test mode')
+const ports = { '--test': 5237, '--production': 5238, '--disabled': 5239, '--operations': 5240, '--review': 5241, '--finance': 5242 }
 const port = ports[mode]
 const base = 'http://127.0.0.1:' + port
 const api = 'http://localhost:54321'
@@ -556,13 +556,164 @@ async function operationsInteractions() {
   done('mobile navigation and scrollable board, reset, no observed backend writes or page errors')
   await context.close()
 }
+async function financeInteractions() {
+  const { context, page } = await open(1440, 1000, '/organizer')
+  await main(page).getByRole('link', { name: 'Open Demo Mode', exact: true }).click()
+  const workspace = (name) => page.getByRole('navigation', { name: 'Demo workspace' }).getByRole('link', { name, exact: true })
+  const section = (name) => page.getByRole('navigation', { name: 'Finance sections' }).getByRole('link', { name, exact: true })
+  const identity = page.getByLabel('Viewing as')
+  const metric = async (label) => {
+    const text = await main(page).getByRole('term').filter({ hasText: label }).locator('..').getByRole('definition').textContent()
+    return Number(text.replace(/[^\d.-]/g, ''))
+  }
+  const setEvent = (id) => main(page).getByLabel('Finance event').selectOption(id)
+  const summit = 'sample-event-forum'
+  const showcase = 'sample-event-showcase'
+  const department = 'sample-production'
+  const financeDepartment = 'sample-finance'
+  const requestTitle = 'Rent a backup stage monitor'
+  const realExpense = 'Rehearsal materials'
+
+  await workspace('Finance').click()
+  await heading(page, 'Financial Overview').waitFor()
+  assert.equal(await metric('Total budget'), 182000)
+  assert.equal(await metric('Received revenue'), 84500)
+  assert.equal(await metric('Expected revenue'), 56000)
+  await setEvent(showcase)
+  await section('Budget Management').click()
+  await button(page, 'Create event budget').click()
+  const budgetForm = dialog(page, 'Create event budget')
+  await budgetForm.getByLabel('Total budget (GHS)').fill('10000.50')
+  await budgetForm.getByRole('button', { name: 'Add allocation' }).click()
+  await budgetForm.getByLabel('Department', { exact: true }).selectOption(department)
+  await budgetForm.getByLabel('Category', { exact: true }).selectOption('Production')
+  await budgetForm.getByLabel('Allocation amount (GHS)').fill('12000')
+  await budgetForm.getByRole('button', { name: 'Save budget' }).click()
+  await budgetForm.getByRole('alert').getByText('Allocations must fit within the event budget.').waitFor()
+  await budgetForm.getByLabel('Allocation amount (GHS)').fill('4500.25')
+  await budgetForm.getByRole('button', { name: 'Save budget' }).click()
+  await button(page, 'Edit budget').click()
+  const budgetEdit = dialog(page, 'Edit budget')
+  await budgetEdit.getByLabel('Total budget (GHS)').fill('11000.50')
+  await budgetEdit.getByRole('button', { name: 'Save budget' }).click()
+  await section('Financial Overview').click()
+  assert.equal(await metric('Total budget'), 11000.5)
+  done('create and edit an event budget with department and category allocations and validation')
+
+  await setEvent(summit)
+  const actualBefore = await metric('Actual expenses')
+  const committedBefore = await metric('Outstanding commitments')
+  const availableBefore = await metric('Available balance')
+  await section('Expense Requests').click()
+  await identity.selectOption('sample-staff-1')
+  await button(page, 'Request funds').click()
+  const requestForm = dialog(page, 'Request funds')
+  await requestForm.getByLabel('Description').fill(requestTitle)
+  await requestForm.getByLabel('Department', { exact: true }).selectOption(department)
+  await requestForm.getByLabel('Category', { exact: true }).selectOption('Production')
+  await requestForm.getByLabel('Amount (GHS)').fill('1250.75')
+  await requestForm.getByRole('button', { name: 'Submit request' }).click()
+  await button(page, requestTitle).click()
+  const details = dialog(page, 'Expense request details')
+  assert.equal(await details.getByRole('button', { name: 'Approve request' }).count(), 0)
+  await details.getByRole('button', { name: 'Close dialog' }).click()
+  await identity.selectOption('sample-person-nadia')
+  await button(page, requestTitle).click()
+  await details.getByLabel('Review comment').fill('Use the confirmed supplier quote.')
+  await details.getByRole('button', { name: 'Approve request' }).click()
+  await details.getByText('Use the confirmed supplier quote.').waitFor()
+  await details.getByRole('button', { name: 'Close dialog' }).click()
+  await section('Financial Overview').click()
+  assert.equal(await metric('Actual expenses'), actualBefore)
+  assert.equal(await metric('Outstanding commitments'), committedBefore + 1250.75)
+  assert.equal(await metric('Available balance'), availableBefore - 1250.75)
+
+  await section('Expense Requests').click()
+  await button(page, requestTitle).click()
+  await details.getByRole('button', { name: 'Record payment' }).click()
+  await details.getByText('Paid', { exact: true }).waitFor()
+  assert.equal(await details.getByRole('button', { name: 'Record payment' }).count(), 0)
+  await details.getByRole('button', { name: 'Close dialog' }).click()
+  await button(page, 'Print check-in badges and desk signs').click()
+  await details.getByLabel('Review comment').fill('Use the remaining stock.')
+  await details.getByRole('button', { name: 'Reject request' }).click()
+  await details.getByText('Use the remaining stock.').waitFor()
+  await details.getByRole('button', { name: 'Close dialog' }).click()
+
+  await section('Financial Overview').click()
+  assert.equal(await metric('Actual expenses'), actualBefore + 1250.75)
+  assert.equal(await metric('Outstanding commitments'), committedBefore)
+  assert.equal(await metric('Available balance'), availableBefore - 1250.75)
+  done('staff request, management approval and rejection, and approved-to-paid reconciliation')
+
+  await section('Expenses').click()
+  await button(page, 'Record expense').click()
+  const expenseForm = dialog(page, 'Record expense')
+  await expenseForm.getByLabel('Description').fill(realExpense)
+  await expenseForm.getByLabel('Department', { exact: true }).selectOption(department)
+  await expenseForm.getByLabel('Category', { exact: true }).selectOption('Production')
+  await expenseForm.getByLabel('Amount (GHS)').fill('200')
+  await expenseForm.getByRole('button', { name: 'Record expense' }).click()
+  await page.getByLabel('Search expenses').fill(realExpense)
+  await page.getByLabel('Expense department filter').selectOption(department)
+  await page.getByLabel('Expense category filter').selectOption('Production')
+  await page.getByLabel('Expense source filter').selectOption('direct')
+  await button(page, 'Edit expense ' + realExpense).click()
+  const expenseEdit = dialog(page, 'Edit expense')
+  await expenseEdit.getByLabel('Amount (GHS)').fill('250')
+  await expenseEdit.getByRole('button', { name: 'Save expense' }).click()
+  await page.getByRole('table', { name: 'Recorded expenses' }).getByText(/250\.00/).waitFor()
+  done('record, edit, search and filter paid expenses')
+
+  await section('Revenue Management').click()
+  const receivedBefore = await metric('Received revenue')
+  const expectedBefore = await metric('Expected revenue')
+  await button(page, 'Add revenue').click()
+  const revenueForm = dialog(page, 'Add revenue')
+  await revenueForm.getByLabel('Description').fill('Supporting sponsor payment')
+  await revenueForm.getByLabel('Department', { exact: true }).selectOption(financeDepartment)
+  await revenueForm.getByLabel('Revenue source').selectOption('Sponsorship')
+  await revenueForm.getByLabel('Amount (GHS)').fill('7800.25')
+  await revenueForm.getByRole('button', { name: 'Save revenue' }).click()
+  assert.equal(await metric('Expected revenue'), expectedBefore + 7800.25)
+  assert.equal(await metric('Received revenue'), receivedBefore)
+  const revenueRow = page.getByRole('row').filter({ hasText: 'Supporting sponsor payment' })
+  await revenueRow.getByRole('button', { name: 'Record receipt' }).click()
+  await dialog(page, 'Record receipt').getByRole('button', { name: 'Confirm receipt' }).click()
+  assert.equal(await metric('Expected revenue'), expectedBefore)
+  assert.equal(await metric('Received revenue'), receivedBefore + 7800.25)
+  await section('Financial Reports').click()
+  await page.getByRole('table', { name: 'Budget versus actual' }).getByText(/37,900\.75/).waitFor()
+  await page.getByRole('table', { name: 'Departmental spending' }).getByText(/1,500\.75/).waitFor()
+  await page.getByRole('table', { name: 'Event profitability' }).getByText(/54,399\.50/).waitFor()
+  done('expected and received revenue and all three live financial reports')
+
+  await workspace('Events').click()
+  await main(page).getByRole('link', { name: 'Ghana Business and Innovation Summit', exact: true }).click()
+  await button(page, 'Finance').click()
+  assert.equal(await metric('Actual expenses'), actualBefore + 1500.75)
+  await main(page).getByRole('link', { name: 'Financial reports', exact: true }).click()
+  assert.equal(await page.getByLabel('Finance event').inputValue(), summit)
+  await page.setViewportSize({ width: 320, height: 820 })
+  await overflow(page, 'finance mobile reports')
+  await workspace('Finance').click()
+  await button(page, 'Reset demo').click()
+  assert.equal(await metric('Total budget'), 182000)
+  assert.equal(await metric('Actual expenses'), 48400)
+  assert.equal(await metric('Outstanding commitments'), 18500)
+  assert.equal(await metric('Received revenue'), 84500)
+  assert.deepEqual(writes, [])
+  assert.deepEqual(errors, [])
+  done('event Finance tab, event-filtered links, mobile reports, shared reset and no observed backend writes')
+  await context.close()
+}
 function verifyProductionAssets() {
   const root = path.resolve('dist/assets')
   const scripts = fs.readdirSync(root).filter((name) => /\.m?js$/.test(name))
   assert.ok(scripts.length, 'Build assets are missing')
   for (const file of scripts) {
     const source = fs.readFileSync(path.join(root, file), 'utf8')
-    assert.doesNotMatch(source, /\/organizer\/departments|sample-department-organization|Development preview — sample data|Regional Founders Forum|Accra Events Collective|Ghana Business and Innovation Summit|\/organizer\/(operations|tasks|my-tasks|approvals|demo)/,
+    assert.doesNotMatch(source, /\/organizer\/departments|sample-department-organization|Development preview — sample data|Regional Founders Forum|Accra Events Collective|Ghana Business and Innovation Summit|Financial Overview|finance-expense-venue|\/organizer\/(operations|tasks|my-tasks|approvals|demo)/,
       'Prototype leaked into ' + file)
   }
   done('production JavaScript contains no department endpoints, UI notice or synthetic fixture')
@@ -604,8 +755,10 @@ async function mainTest() {
     }
     if (mode === '--production') {
       assert.equal(await page.getByRole('link', { name: 'Open Demo Mode', exact: true }).count(), 0)
-      await page.goto(base + demoRoute, { waitUntil: 'domcontentloaded' })
-      await page.waitForURL(base + '/organizer')
+      for (const path of [demoRoute, demoRoute + '/finance', demoRoute + '/events/sample/sample-event-forum?tab=finance']) {
+        await page.goto(base + path, { waitUntil: 'domcontentloaded' })
+        await page.waitForURL(base + '/organizer')
+      }
     }
     for (const path of ['/organizer/operations', '/organizer/tasks', '/organizer/my-tasks', '/organizer/approvals', '/organizer/events/sample/sample-event-forum']) {
       await page.goto(base + path, { waitUntil: 'domcontentloaded' })
@@ -614,6 +767,8 @@ async function mainTest() {
     if (mode === '--production') verifyProductionAssets()
     done(mode + ' excludes the direct route and desktop and mobile links')
     await context.close()
+  } else if (mode === '--finance') {
+    await financeInteractions()
   } else if (mode === '--operations') {
     await operationsInteractions()
   } else {
