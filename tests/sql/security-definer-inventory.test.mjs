@@ -53,6 +53,8 @@ const AUTHENTICATED_DEFINER = [
   'can_write_partnership_document_object(text)',
   'cancel_connection_request(uuid)',
   'cancel_event_registration(uuid)',
+  // Writes department records and assignments for active organization owners and admins only.
+  'change_organization_department(uuid,uuid,text,jsonb)',
   'check_in_event_attendee(uuid,uuid)',
   'connect_with_event_attendee(uuid,uuid,text)',
   'create_direct_conversation(uuid,uuid)',
