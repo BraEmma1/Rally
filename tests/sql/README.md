@@ -48,3 +48,39 @@ No Supabase project is contacted and nothing is written anywhere but memory.
 | `organization-partners.test.mjs` | The organization partner list (migration `20261129000000`). Access: owners and admins read, create, edit, archive, restore and delete; event managers assigned to an event in the organization read every partner and create new ones; unassigned or former managers, suspended accounts, attendees, sponsor members, other organizations and anon get nothing, and a non-member cannot learn an organization's type; names unique per organization ignoring case and spacing among active partners; exact grants. Linking: a partnership linked to a partner takes the six basic company columns from it (the partner wins over supplied values), and an edit that would make them differ is refused; same organization and active partners only, events without an organization refused; the link changes or clears only while the partnership is a draft (a first link is allowed in any status); a linked partner cannot be deleted; organization deletion unchanged in both cascade orders. Sync: a partner edit reaches every linked partnership, the sponsor workspace included; archived events keep their copy and catch up in the statement that restores them; edits to other columns touch no partnership. Backfill: the merge preview (groups, chosen partnership, differing fields), counts, reuse, idempotency, archived and legacy events skipped, no client access, the migration links nothing on its own, so today's Edit Partner payload still saves on existing data (and is refused once linked). The catalog gains exactly the listed objects and nothing else changes, the sponsor workspace function is untouched, the revert script restores the catalog exactly and the migration re-applies |
 | `partner-directory-screens.test.mjs` | The organization partner screens, with no migration of their own: the SQL equivalent of each request `src/lib/partners.ts` and the partner dialogs send. An assigned manager creates a partner and is recorded as its creator; a name differing only by case or spacing is refused naming `organization_partners_active_name_unique` (the screens map it to "already one of your partners"); Add Partner with `partner_id` stores the partner's current details even when the screen sent stale ones; a linked Edit Partner save of the event's own fields succeeds while the same save with the form's normalized company fields is refused; the event tags a manager sees are their own events only; the history's deliverable counts; archive and restore for owners and admins only, and the restore name conflict's message; nothing for attendees or other organizations; the two foreign key names the embeds use exist |
 | `organization-partners-concurrency.pg.mjs` | The organization partner list on a **real PostgreSQL server** with two sessions (not run by CI; same requirements as `package-link-concurrency.pg.mjs`): a partner rename racing an edit of a linked partnership, archiving a partner racing a new link, a rename racing a new linked partnership, a rename racing an event restore, and a rename racing an event archive, each in both orders. After every case, each linked partnership on a live event equals its partner; a link to a partner archived first is refused, and a link made first stands |
+
+## Partnership invitation transaction regression
+
+`partnership-invitation-concurrency.pg.mjs` starts its own disposable PostgreSQL
+17 server on loopback. It does not accept a database URL. The test replays all
+migrations with local Supabase stubs, then uses two independent transaction
+sessions and a third observer connection. Ordering is confirmed with
+`pg_blocking_pids()`, and every schedule checks the committed partnership,
+invitation, sponsor link, representative, pending count, and queue state.
+Unexpected deadlocks and state mismatches fail the suite. It does not run in
+the PGlite CI job.
+
+After `npm ci`, install the native test dependencies without changing the
+manifest or lockfile. The executable package must support your local platform.
+
+```powershell
+npm install --no-save --package-lock=false @electric-sql/pglite@0.2.17 pg@8.13.1 embedded-postgres@17.12.0-beta.19
+node tests/sql/partnership-invitation-concurrency.pg.mjs
+```
+
+If the native dependencies were installed separately, set `RALLY_PG_MODULES`
+to the directory containing their `node_modules`. The repository still needs
+PGlite because the native runner imports its SQL fixtures from `boot.mjs`.
+
+To verify sensitivity to the defects, run against both prior schemas. Both
+commands are expected to exit nonzero. The baseline excludes the PR #100 file.
+The second command substitutes the previously reviewed PR #100 file without
+changing the checkout.
+
+```powershell
+node tests/sql/partnership-invitation-concurrency.pg.mjs --baseline
+$previous = Join-Path $env:TEMP ('rally-pr100-before-' + [guid]::NewGuid().ToString('N') + '.sql')
+git show b387371ccb09f163fa8245ae4e0b6ef6219c2256:supabase/migrations/20261201000000_partnership_invitation_authorization.sql |
+  Set-Content -LiteralPath $previous -Encoding UTF8
+node tests/sql/partnership-invitation-concurrency.pg.mjs --migration-file $previous
+```

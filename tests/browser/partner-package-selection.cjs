@@ -65,6 +65,7 @@ function reset(over = {}) {
     documentsFail: false,
     partnershipInvitations: [],
     inviteError: false,
+    accountStatus: 'active',
     recipientOffer: null,
     recipientTerms: [],
     eligibleSponsors: [],
@@ -105,7 +106,7 @@ function rawRows(url) {
   // wizard here adds its company as a new partner.
   if (p.endsWith('/organization_partners')) return state.orgPartners ?? []
   if (p.endsWith('/profiles')) return [{ id: UID, full_name: 'Olu Organizer', photo_url: '', job_title: 'Founder', company: 'Acme', industry: '', location: '', bio: '', looking_for: '', can_offer: '', linkedin: '', website: '', email: 'o@example.test', phone: '', created_at: '2026-01-01', updated_at: '2026-01-01' }]
-  if (p.endsWith('/user_accounts')) return [{ account_type: 'organizer', status: 'active' }]
+  if (p.endsWith('/user_accounts')) return [{ user_id: UID, account_type: 'organizer', status: state.accountStatus }]
   if (p.endsWith('/events')) return events
   if (p.endsWith('/event_partnership_packages')) return state.packages
   if (p.endsWith('/event_partnership_package_deliverables')) return [...state.deliverables].sort((a, b) => a.display_order - b.display_order)
@@ -557,8 +558,11 @@ function rec(group, name, pass, detail = '') {
     rec(g, 'the value wording is corrected here too', opened && await appears(dlg.getByText(/Never shown to attendees\./)))
     if (opened) {
       await dlg.locator('#pt-tier').fill('Gold (renewed)')
-      await button(dlg, 'Save changes').click()
-      await settle(page)
+      await Promise.all([
+        page.waitForResponse((response) => response.request().method() === 'PATCH' &&
+          new URL(response.url()).pathname.endsWith('/event_partnerships')),
+        button(dlg, 'Save changes').click(),
+      ])
     }
     const patch = log.writes.find((x) => x.m === 'PATCH' && x.path.endsWith('/event_partnerships'))
     rec(g, 'saving sends the new tier label and never a package id', !!patch && patch.body.tier_label === 'Gold (renewed)' && !('package_id' in patch.body),
@@ -793,6 +797,42 @@ function rec(group, name, pass, detail = '') {
     rec(g, 'no terms or acceptance requested for unavailable invitation', !log.rpcs.some((x) => x.name === 'my_partnership_invitation_obligations' || x.name === 'my_eligible_sponsor_organizations'))
     await ctx.close()
   }
+
+  for (const scenario of [
+    { label: 'suspended', accountStatus: 'suspended' },
+    { label: 'pending approval', accountStatus: 'pending_approval' },
+    { label: 'expired', offer: { is_expired: true, expires_at: '2000-01-01T00:00:00Z' } },
+    { label: 'archived event', offer: { event_archived: true } },
+    { label: 'no longer invited', offer: { partnership_status: 'draft' } },
+    { label: 'revoked', offer: { invitation_status: 'revoked' } },
+    { label: 'declined', offer: { invitation_status: 'declined' } },
+  ]) {
+    const g = 'recipient denied: ' + scenario.label
+    reset({
+      accountStatus: scenario.accountStatus ?? 'active',
+      recipientOffer: {
+        invitation_id: 'inv-1', invitation_status: 'pending', is_expired: false, invited_email: 'o@example.test',
+        expires_at: '2099-01-01T00:00:00Z', organizer_organization_name: 'Event Host', event_name: 'Alpha Summit',
+        event_start_date: '2027-03-01', event_end_date: null, event_location: 'Accra', event_archived: false,
+        partnership_status: 'invited', company_name: 'Example Sponsor', terms_visible: false,
+        roles: [], tier_label: null, value_amount: null, value_currency: null, ...scenario.offer,
+      },
+    })
+    const { page, ctx } = await open('/partner/invitations?invitation=inv-1')
+    const message = scenario.accountStatus ? 'Your account must be active to respond to this invitation.' :
+      'This invitation is no longer open for a response.'
+    rec(g, 'explains why response is unavailable', await appears(page.getByText(message)))
+    rec(g, 'neither response action nor confidential terms are present',
+      (await button(page, 'Accept invitation').count()) === 0 &&
+      (await button(page, 'Decline invitation').count()) === 0 &&
+      (await page.getByText('Commercial value', { exact: true }).count()) === 0)
+    rec(g, 'does not request obligations, candidates or submit a response',
+      !log.rpcs.some(({ name }) => /my_partnership_invitation_obligations|my_eligible_sponsor_organizations|accept_partnership_invitation|create_sponsor_organization_for_partnership_invitation|decline_partnership_invitation/.test(name)) &&
+      (!scenario.accountStatus || !log.rpcs.some(({ name }) => name === 'my_partnership_invitation')))
+    await ctx.close()
+  }
+
+
   for (const mode of ['existing', 'new', 'decline']) {
     const g = 'recipient ' + mode
     reset({
