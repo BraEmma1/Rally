@@ -14,6 +14,10 @@ function usesLocalBackend() {
   }
 }
 
+export const demoPath = '/organizer/demo'
+export const demoEntryEnabled = import.meta.env.DEV &&
+  typeof window !== 'undefined' && isLoopback(window.location.hostname)
+
 const previewMode = import.meta.env.VITE_RALLY_DEPARTMENTS_PREVIEW
 
 export const departmentPreviewEnabled = import.meta.env.DEV &&

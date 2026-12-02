@@ -1,5 +1,6 @@
-﻿import { useState, type FormEvent } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { useState, type FormEvent } from 'react'
+import { useParams } from 'react-router-dom'
+import { PreviewLink as Link } from './previewRouting'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { Label, Textarea } from '@/components/ui/Input'

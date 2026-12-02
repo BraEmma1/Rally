@@ -16,7 +16,8 @@ const port = ports[mode]
 const base = 'http://127.0.0.1:' + port
 const api = 'http://localhost:54321'
 const route = '/organizer/departments'
-const operationsRoute = '/organizer/operations'
+const demoRoute = '/organizer/demo'
+const operationsRoute = demoRoute + '/operations'
 const notice = 'Development preview — sample data'
 const uid = 'd0100000-0000-4000-8000-000000000001'
 const uid2 = 'd0100000-0000-4000-8000-000000000002'
@@ -37,7 +38,7 @@ const env = {
   ...process.env,
   VITE_SUPABASE_URL: api,
   VITE_SUPABASE_ANON_KEY: 'department-preview-stub',
-  VITE_RALLY_DEPARTMENTS_PREVIEW: mode === '--disabled' ? '0' : mode === '--test' ? '1' : 'operations',
+  VITE_RALLY_DEPARTMENTS_PREVIEW: mode === '--test' ? '1' : mode === '--production' ? 'operations' : '0',
 }
 const vite = require.resolve('vite/package.json').replace(/package\.json$/, 'bin/vite.js')
 const server = spawn(process.execPath,
@@ -421,8 +422,10 @@ async function interactions() {
 }
 
 async function operationsInteractions() {
-  const { context, page } = await open(1440, 1000, operationsRoute)
-  const navigation = (name) => page.locator('aside').getByRole('link', { name, exact: true })
+  const { context, page } = await open(1440, 1000, '/organizer')
+  await main(page).getByRole('link', { name: 'Open Demo Mode', exact: true }).click()
+  await page.waitForURL(base + operationsRoute)
+  const navigation = (name) => page.getByRole('navigation', { name: 'Demo workspace' }).getByRole('link', { name, exact: true })
   const link = (name) => main(page).getByRole('link', { name, exact: true })
   const identity = () => page.getByLabel('Viewing as')
   const title = 'Prepare the sponsor desk'
@@ -539,12 +542,15 @@ async function operationsInteractions() {
   done('staff progress, review, revision, resubmission, approval and cross-module metric updates')
 
   await page.setViewportSize({ width: 320, height: 820 })
-  await button(page, 'More menu').click()
-  await dialog(page, 'Organizer menu').getByRole('link', { name: 'Tasks', exact: true }).click()
+  await navigation('Tasks').click()
   await button(page, 'Board').click()
   await overflow(page, 'operations mobile board')
   await button(page, 'Reset demo').click()
   assert.equal(await readMetric('Total tasks'), 30)
+  await page.getByRole('link', { name: 'Exit demo', exact: true }).click()
+  await page.waitForURL(base + '/organizer')
+  await main(page).getByRole('link', { name: 'Open Demo Mode', exact: true }).waitFor()
+  assert.equal(await page.getByText('Sample data', { exact: true }).count(), 0)
   assert.deepEqual(writes, [])
   assert.deepEqual(errors, [])
   done('mobile navigation and scrollable board, reset, no observed backend writes or page errors')
@@ -556,7 +562,7 @@ function verifyProductionAssets() {
   assert.ok(scripts.length, 'Build assets are missing')
   for (const file of scripts) {
     const source = fs.readFileSync(path.join(root, file), 'utf8')
-    assert.doesNotMatch(source, /\/organizer\/departments|sample-department-organization|Development preview — sample data|Regional Founders Forum|Accra Events Collective|Ghana Business and Innovation Summit|\/organizer\/(operations|tasks|my-tasks|approvals)/,
+    assert.doesNotMatch(source, /\/organizer\/departments|sample-department-organization|Development preview — sample data|Regional Founders Forum|Accra Events Collective|Ghana Business and Innovation Summit|\/organizer\/(operations|tasks|my-tasks|approvals|demo)/,
       'Prototype leaked into ' + file)
   }
   done('production JavaScript contains no department endpoints, UI notice or synthetic fixture')
@@ -596,7 +602,12 @@ async function mainTest() {
     for (const name of ['Operations Overview', 'Tasks', 'My Tasks', 'Approvals']) {
       assert.equal(await page.getByRole('link', { name, exact: true }).count(), 0)
     }
-    for (const path of [operationsRoute, '/organizer/tasks', '/organizer/my-tasks', '/organizer/approvals', '/organizer/events/sample/sample-event-forum']) {
+    if (mode === '--production') {
+      assert.equal(await page.getByRole('link', { name: 'Open Demo Mode', exact: true }).count(), 0)
+      await page.goto(base + demoRoute, { waitUntil: 'domcontentloaded' })
+      await page.waitForURL(base + '/organizer')
+    }
+    for (const path of ['/organizer/operations', '/organizer/tasks', '/organizer/my-tasks', '/organizer/approvals', '/organizer/events/sample/sample-event-forum']) {
       await page.goto(base + path, { waitUntil: 'domcontentloaded' })
       await page.waitForURL(base + '/organizer')
     }

@@ -1,5 +1,5 @@
 import { useId, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import { PreviewLink as Link } from './previewRouting'
 import { Badge } from '@/components/ui/Badge'
 import { departmentsPath } from '@/lib/departmentPreview'
 import { overdue, type Task, type TaskAction, type Workspace } from './operationsModel'

@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useParams } from 'react-router-dom'
+import { PreviewLink as Link, usePreviewNavigate } from './previewRouting'
 import { Button } from '@/components/ui/Button'
 import { Input, Label, Select, Textarea } from '@/components/ui/Input'
 import { PageHeader } from '@/components/ui/PageHeader'
@@ -12,7 +13,7 @@ import {
 
 export default function TasksPreview(props: PreviewProps) {
   const { taskId } = useParams()
-  const navigate = useNavigate()
+  const navigate = usePreviewNavigate()
   const task = props.data.tasks.find((item) => item.id === taskId)
   if (!taskId) return <TaskDirectory {...props} />
   if (taskId === 'new') return <TaskEditor {...props} onClose={() => navigate(paths.tasks)} />
@@ -82,7 +83,7 @@ function BoardColumn({ status, tasks, data }: Omit<PreviewProps, 'operate'> & { 
 }
 
 function TaskEditor({ task, data, operate, onClose }: PreviewProps & { task?: Task; onClose: () => void }) {
-  const navigate = useNavigate()
+  const navigate = usePreviewNavigate()
   const [error, setError] = useState('')
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()

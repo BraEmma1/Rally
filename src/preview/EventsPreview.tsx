@@ -1,4 +1,5 @@
-﻿import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { useParams, useSearchParams } from 'react-router-dom'
+import { PreviewLink as Link, useIsolatedDemo } from './previewRouting'
 import { Badge } from '@/components/ui/Badge'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { completion, overdue, upcoming } from './operationsModel'
@@ -6,6 +7,7 @@ import { dateLabel, departmentPath, Empty, eventPath, linkStyle, Metrics, paths,
 
 const stages = ['Final preparation', 'Planning in progress', 'Early planning']
 export default function EventsPreview({ data }: PreviewProps) {
+  const isolated = useIsolatedDemo()
   const { sampleEventId } = useParams()
   const [params, setParams] = useSearchParams()
   const eventId = sampleEventId ?? ''
@@ -19,7 +21,7 @@ export default function EventsPreview({ data }: PreviewProps) {
         <p className="text-sm text-gray-600">{dateLabel(item.date)}</p></div>
       <Badge variant="primary">{stages[index]}</Badge>
     </li>)}</ul></Section>
-    <Link className={linkStyle} to={paths.events + '?view=workspace'}>Open workspace events</Link>
+    {!isolated && <Link className={linkStyle} to={paths.events + '?view=workspace'}>Open workspace events</Link>}
   </div>
 
   if (!event) return <Empty>Event unavailable. <Link className={linkStyle} to={paths.events}>Return to Events</Link></Empty>

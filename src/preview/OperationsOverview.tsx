@@ -1,4 +1,4 @@
-﻿import { Link } from 'react-router-dom'
+import { PreviewLink as Link } from './previewRouting'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { completion, overdue, upcoming } from './operationsModel'
 import { dateLabel, departmentPath, linkStyle, Metrics, paths, personName, rowStyle, Section, taskPath, TaskRows, type PreviewProps } from './operationsUI'
