@@ -1,7 +1,7 @@
 import { NavLink, useLocation } from 'react-router-dom'
 import { CalendarRange, Handshake, Home, Menu, UserCircle, Users } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { departmentPreviewEnabled, departmentsPath, operationsPreviewEnabled } from '@/lib/departmentPreview'
+import { departmentPreviewEnabled, departmentsPath, unifiedOrganizerEnabled } from '@/lib/departmentPreview'
 
 // Fixed organizer bottom navigation, distinct from the attendee bar so neither
 // experience leaks into the other. "More" opens the organizer drawer instead of
@@ -10,7 +10,7 @@ export default function OrganizerBottomNav({ onMore }: { onMore: () => void }) {
   const { pathname } = useLocation()
   const departmentsActive = departmentPreviewEnabled &&
     (pathname === departmentsPath || pathname.startsWith(departmentsPath + '/'))
-  const operationsActive = operationsPreviewEnabled && /^\/organizer\/(operations|tasks|my-tasks|approvals)(\/|$)/.test(pathname)
+  const operationsActive = unifiedOrganizerEnabled && /^\/organizer\/(departments|operations|tasks|my-tasks|approvals|finance|procurement|logistics|analytics)(\/|$)/.test(pathname)
   const itemClass = ({ isActive }: { isActive: boolean }) =>
     cn(
       'flex min-h-[48px] min-w-[44px] flex-1 flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-medium transition-colors motion-reduce:transition-none',

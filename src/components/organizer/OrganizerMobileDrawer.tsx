@@ -19,7 +19,7 @@ import { useOrganizer } from '@/context/OrganizerContext'
 import { Avatar } from '@/components/ui/Avatar'
 import { WorkspaceOptions, useWorkspaceSwitcher } from '@/components/workspace/WorkspaceSwitcher'
 import { cn } from '@/lib/utils'
-import { departmentPreviewEnabled, departmentsPath, operationsPreviewEnabled } from '@/lib/departmentPreview'
+import { departmentPreviewEnabled, departmentsPath, unifiedOrganizerEnabled } from '@/lib/departmentPreview'
 
 import { operationsNav } from '@/lib/operationsNav'
 
@@ -187,7 +187,7 @@ export default function OrganizerMobileDrawer({
             </>
           )}
 
-          {operationsPreviewEnabled ? operationsNav.map((group) => <div key={group.label} className="py-2" role="group" aria-label={group.label}>
+          {unifiedOrganizerEnabled ? operationsNav.map((group) => <div key={group.label} className="py-2" role="group" aria-label={group.label}>
             <p className={cn('px-5 pb-1 pt-3', sectionClass)}>{group.label}</p>
             {renderRows(group.items)}
           </div>) : <>
@@ -219,7 +219,7 @@ export default function OrganizerMobileDrawer({
                 <span className="min-w-0 flex-1 truncate">Back to My Rally</span>
               </button>
             )}
-            {!operationsPreviewEnabled && <NavLink
+            {!unifiedOrganizerEnabled && <NavLink
               to="/organizer/settings"
               onClick={onClose}
               className={({ isActive }) => (isActive ? activeRowClass : rowClass)}

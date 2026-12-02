@@ -7,7 +7,7 @@ import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { Input, Label, Select } from '@/components/ui/Input'
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/States'
-import { departmentsPath, operationsPreviewEnabled } from '@/lib/departmentPreview'
+import { departmentsPath, unifiedOrganizerEnabled } from '@/lib/departmentPreview'
 import { cn } from '@/lib/utils'
 import { DepartmentConfirm, DepartmentForm, DepartmentPicker, LeadForm } from './DepartmentDialogs'
 import { useDepartmentPreview } from './DepartmentScope'
@@ -295,7 +295,7 @@ function DepartmentDetails({ data, department, change }: {
                 {members.map(({ person, responsibility }) => <li key={person.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-3">
                   <div className="min-w-0 flex-1 basis-44">
                     <div className="flex flex-wrap items-center gap-2">
-                      {(operationsPreviewEnabled || isolated) ? <Link className={cn(linkStyle, 'min-w-0 break-words')} to={personPath(person.id)}>{person.name}</Link> :
+                      {(unifiedOrganizerEnabled || isolated) ? <Link className={cn(linkStyle, 'min-w-0 break-words')} to={personPath(person.id)}>{person.name}</Link> :
                         <p className="min-w-0 break-words text-sm font-semibold">{person.name}</p>}
                       {lead?.id === person.id && <Badge variant="primary">Lead</Badge>}
                     </div>
@@ -325,7 +325,7 @@ function DepartmentDetails({ data, department, change }: {
               </div> : <ul aria-label="Department events" className="divide-y divide-gray-100">
                 {events.map((event) => <li key={event.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                   <div className="min-w-0 flex-1 basis-48">
-                    {(operationsPreviewEnabled || isolated) ? <Link className={cn(linkStyle, 'break-words')} to={eventPath(event.id) + '?tab=operations'}>{event.name}</Link> :
+                    {(unifiedOrganizerEnabled || isolated) ? <Link className={cn(linkStyle, 'break-words')} to={eventPath(event.id) + '?tab=operations'}>{event.name}</Link> :
                       <p className="break-words text-sm font-semibold">{event.name}</p>}
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-gray-600">
                       <time dateTime={event.date}>{eventDate(event)}</time>
