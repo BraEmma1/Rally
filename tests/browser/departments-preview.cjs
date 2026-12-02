@@ -10,8 +10,8 @@ const { chromium } = require('playwright-core')
 const { launchBrowser } = require('./launch.cjs')
 
 const mode = process.argv[2] || '--test'
-assert.ok(['--test', '--review', '--operations', '--finance', '--disabled', '--production'].includes(mode), 'Unknown preview test mode')
-const ports = { '--test': 5237, '--production': 5238, '--disabled': 5239, '--operations': 5240, '--review': 5241, '--finance': 5242 }
+assert.ok(['--test', '--review', '--operations', '--finance', '--procurement', '--disabled', '--production'].includes(mode), 'Unknown preview test mode')
+const ports = { '--test': 5237, '--production': 5238, '--disabled': 5239, '--operations': 5240, '--review': 5241, '--finance': 5242, '--procurement': 5243 }
 const port = ports[mode]
 const base = 'http://127.0.0.1:' + port
 const api = 'http://localhost:54321'
@@ -699,12 +699,184 @@ async function financeInteractions() {
   await workspace('Finance').click()
   await button(page, 'Reset demo').click()
   assert.equal(await metric('Total budget'), 182000)
-  assert.equal(await metric('Actual expenses'), 48400)
-  assert.equal(await metric('Outstanding commitments'), 18500)
+  assert.equal(await metric('Actual expenses'), 50400)
+  assert.equal(await metric('Outstanding commitments'), 22500)
   assert.equal(await metric('Received revenue'), 84500)
   assert.deepEqual(writes, [])
   assert.deepEqual(errors, [])
   done('event Finance tab, event-filtered links, mobile reports, shared reset and no observed backend writes')
+  await context.close()
+}
+async function procurementInteractions() {
+  const { page, context } = await open(1440, 1000, '/organizer')
+  await main(page).getByRole('link', { name: 'Open Demo Mode', exact: true }).click()
+  const workspace = (name) => page.getByRole('navigation', { name: 'Demo workspace' }).getByRole('link', { name, exact: true })
+  const section = (name) => page.getByRole('navigation', { name: 'Procurement sections' }).getByRole('link', { name, exact: true })
+  const anchor = (name) => main(page).getByRole('link', { name, exact: true })
+  const identity = page.getByLabel('Viewing as')
+  const metric = async (label) => {
+    const text = await main(page).getByRole('term').filter({ hasText: label }).locator('..').getByRole('definition').textContent()
+    return Number(text.replace(/[^\d.-]/g, ''))
+  }
+  const summit = 'sample-event-forum'
+  const summitName = 'Ghana Business and Innovation Summit'
+  const title = 'Hire conference recording kits'
+  const manager = 'sample-person-nadia'
+  await workspace('Procurement').click()
+  await heading(page, 'Procurement Overview').waitFor()
+  assert.equal(await metric('Active suppliers'), 10)
+  assert.equal(await metric('Open purchase orders'), 1)
+  assert.equal(await metric('Outstanding deliveries'), 1)
+  assert.equal(await metric('Outstanding payments'), 4000)
+  await section('Vendor Directory').click()
+  await main(page).getByLabel('Search suppliers').fill('Tema Route')
+  await main(page).getByLabel('Supplier category').selectOption('Logistics')
+  await anchor('Tema Route Logistics').click()
+  await main(page).getByText('sales-8@suppliers.example.test', { exact: true }).waitFor()
+  await main(page).getByRole('region', { name: 'Associated events' }).getByRole('link', { name: 'City Makers Market' }).waitFor()
+  await page.getByRole('table', { name: 'Supplier order history' }).getByText(/PO-001/).waitFor()
+  await button(page, 'Edit supplier').click()
+  const vendorForm = dialog(page, 'Edit supplier')
+  await vendorForm.getByLabel('Contact name').fill('Kojo Quaye')
+  await vendorForm.getByRole('button', { name: 'Save supplier' }).click()
+  await main(page).getByText('Kojo Quaye', { exact: true }).waitFor()
+  done('supplier directory search, profile, event association and transaction history')
+
+  await workspace('Finance').click()
+  await main(page).getByLabel('Finance event').selectOption(summit)
+  const before = {
+    actual: await metric('Actual expenses'), commitments: await metric('Outstanding commitments'),
+    available: await metric('Available balance'),
+  }
+  await workspace('Procurement').click()
+  await main(page).getByLabel('Procurement event').selectOption(summit)
+  await section('Procurement Requests').click()
+  await identity.selectOption('sample-staff-1')
+  await button(page, 'Create procurement request').click()
+  const request = dialog(page, 'Create procurement request')
+  await request.getByLabel('Request title').fill(title)
+  await request.getByLabel('Department', { exact: true }).selectOption('sample-production')
+  await request.getByLabel('Service category').selectOption('Audiovisual')
+  await request.getByLabel('Quantity').fill('5')
+  await request.getByLabel('Estimated total (GHS)').fill('8000')
+  await request.getByLabel('Required date').fill('2099-08-10')
+  await request.getByLabel('Specifications or instructions').fill('Include five microphones and cables.')
+  await request.getByRole('button', { name: 'Submit procurement request' }).click()
+  await anchor(title).click()
+  await anchor('Akosua Boateng').waitFor()
+  await anchor('Technical Production').waitFor()
+  assert.equal(await button(page, 'Approve procurement request').count(), 0)
+  await identity.selectOption(manager)
+  await main(page).getByLabel('Review comment').fill('Equipment list confirmed.')
+  await button(page, 'Approve procurement request').click()
+  await main(page).getByText('Equipment list confirmed.', { exact: true }).waitFor()
+  await anchor('Compare supplier quotations').click()
+
+  for (const [vendor, price, date, terms] of [
+    ['sample-supplier-1', '8100', '2099-08-09', 'Pay within 7 days.'],
+    ['sample-supplier-8', '7800.50', '2099-08-08', '30% deposit and balance on delivery.'],
+  ]) {
+    await button(page, 'Record quotation').click()
+    const quote = dialog(page, 'Record quotation')
+    await quote.getByLabel('Supplier').selectOption(vendor)
+    await quote.getByLabel('Quoted total (GHS)').fill(price)
+    await quote.getByLabel('Quoted delivery date').fill(date)
+    await quote.getByLabel('Payment terms').fill(terms)
+    await quote.getByRole('button', { name: 'Save quotation' }).click()
+  }
+  const comparison = page.getByRole('table', { name: 'Supplier quotation comparison' })
+  assert.equal(await comparison.getByRole('row').count(), 3)
+  await comparison.getByRole('row').filter({ hasText: 'Kantamanto Event Audio' }).getByRole('button', { name: 'Select supplier' }).click()
+  await comparison.getByText('Preferred supplier').waitFor()
+  const quotePage = page.url()
+  await workspace('Finance').click()
+  await main(page).getByLabel('Finance event').selectOption(summit)
+  assert.equal(await metric('Outstanding commitments'), before.commitments)
+  assert.equal(await metric('Actual expenses'), before.actual)
+  await page.goBack()
+  await page.goBack()
+  await page.waitForURL(quotePage)
+  await button(page, 'Create purchase order').click()
+  assert.equal(await button(page, 'Create purchase order').count(), 0)
+  await anchor('View PO-002').click()
+  await anchor('View event finances').click()
+  assert.equal(await metric('Outstanding commitments'), before.commitments + 7800.5)
+  assert.equal(await metric('Actual expenses'), before.actual)
+  assert.equal(await metric('Available balance'), before.available - 7800.5)
+  done('staff request, management approval, multiple quote comparison, supplier selection and one purchase commitment')
+
+  await workspace('Procurement').click()
+  await section('Delivery Tracking').click()
+  const orderTitle = 'PO-002 · ' + title
+  await anchor(orderTitle).click()
+  async function delivery(quantity) {
+    await button(page, 'Record delivery').click()
+    const sheet = dialog(page, 'Record delivery')
+    await sheet.getByLabel('Quantity delivered').fill(quantity)
+    await sheet.getByRole('button', { name: 'Record delivery' }).click()
+  }
+  await delivery('2')
+  await main(page).getByText('Partially delivered', { exact: true }).waitFor()
+  await delivery('3')
+  await main(page).getByText('5 of 5 units', { exact: true }).waitFor()
+  assert.equal(await button(page, 'Record delivery').count(), 0)
+  await main(page).getByRole('region', { name: orderTitle }).getByRole('link', { name: 'Vendor payments' }).click()
+
+  async function payment(amount, testInvalid = false) {
+    await button(page, 'Record vendor payment').click()
+    const sheet = dialog(page, 'Record vendor payment')
+    if (testInvalid) {
+      await sheet.getByLabel('Payment amount (GHS)').fill('8000')
+      await sheet.getByRole('button', { name: 'Record vendor payment' }).click()
+      await sheet.getByRole('alert').waitFor()
+    }
+    await sheet.getByLabel('Payment amount (GHS)').fill(amount)
+    await sheet.getByRole('button', { name: 'Record vendor payment' }).click()
+  }
+  await payment('2500.25', true)
+  await anchor('View event finances').click()
+  assert.equal(await metric('Outstanding commitments'), before.commitments + 5300.25)
+  assert.equal(await metric('Actual expenses'), before.actual + 2500.25)
+  assert.equal(await metric('Available balance'), before.available - 7800.5)
+  const financeNav = page.getByRole('navigation', { name: 'Finance sections' })
+  await financeNav.getByRole('link', { name: 'Expenses', exact: true }).click()
+  await main(page).getByLabel('Expense source filter').selectOption('purchase')
+  const expenseTable = page.getByRole('table', { name: 'Recorded expenses' })
+  assert.equal(await expenseTable.getByRole('row').count(), 2)
+  await expenseTable.getByRole('link', { name: 'View order payments' }).click()
+  await payment('5300.25')
+  await main(page).getByText('Closed', { exact: true }).waitFor()
+  assert.equal(await button(page, 'Record vendor payment').count(), 0)
+  await anchor('View event finances').click()
+  assert.equal(await metric('Outstanding commitments'), before.commitments)
+  assert.equal(await metric('Actual expenses'), before.actual + 7800.5)
+  assert.equal(await metric('Available balance'), before.available - 7800.5)
+  await financeNav.getByRole('link', { name: 'Financial Reports' }).click()
+  await page.getByRole('table', { name: 'Departmental spending' }).getByRole('row').filter({ hasText: 'Technical Production' }).getByText(/7,800\.50/).waitFor()
+  done('partial and complete deliveries, partial and full payments, financial reconciliation and overpayment validation')
+
+  await workspace('Procurement').click()
+  await section('Procurement Requests').click()
+  await anchor('Supply sponsor wayfinding boards').click()
+  await main(page).getByLabel('Review comment').fill('Reuse the existing signs.')
+  await button(page, 'Reject procurement request').click()
+  await main(page).getByText('Reuse the existing signs.', { exact: true }).waitFor()
+  await workspace('Events').click()
+  await anchor(summitName).click()
+  await button(page, 'Procurement').click()
+  assert.equal(await metric('Open purchase orders'), 0)
+  await main(page).getByRole('region', { name: 'Manage event procurement' }).getByRole('link', { name: 'Purchase Orders' }).click()
+  assert.equal(await main(page).getByLabel('Procurement event').inputValue(), summit)
+  await page.setViewportSize({ width: 320, height: 820 })
+  await overflow(page, 'procurement mobile purchase orders')
+  await button(page, 'Reset demo').click()
+  await main(page).getByText('No purchase orders match this view.', { exact: true }).waitFor()
+  await workspace('Finance').click()
+  assert.equal(await metric('Actual expenses'), 50400)
+  assert.equal(await metric('Outstanding commitments'), 22500)
+  assert.deepEqual(writes, [])
+  assert.deepEqual(errors, [])
+  done('rejection, event Procurement tab, mobile navigation, shared reset and no observed backend writes')
   await context.close()
 }
 function verifyProductionAssets() {
@@ -713,7 +885,7 @@ function verifyProductionAssets() {
   assert.ok(scripts.length, 'Build assets are missing')
   for (const file of scripts) {
     const source = fs.readFileSync(path.join(root, file), 'utf8')
-    assert.doesNotMatch(source, /\/organizer\/departments|sample-department-organization|Development preview — sample data|Regional Founders Forum|Accra Events Collective|Ghana Business and Innovation Summit|Financial Overview|finance-expense-venue|\/organizer\/(operations|tasks|my-tasks|approvals|demo)/,
+    assert.doesNotMatch(source, /\/organizer\/departments|sample-department-organization|Development preview — sample data|Regional Founders Forum|Accra Events Collective|Ghana Business and Innovation Summit|Financial Overview|finance-expense-venue|Procurement Overview|sample-supplier-|\/organizer\/(operations|tasks|my-tasks|approvals|demo)/,
       'Prototype leaked into ' + file)
   }
   done('production JavaScript contains no department endpoints, UI notice or synthetic fixture')
@@ -755,7 +927,7 @@ async function mainTest() {
     }
     if (mode === '--production') {
       assert.equal(await page.getByRole('link', { name: 'Open Demo Mode', exact: true }).count(), 0)
-      for (const path of [demoRoute, demoRoute + '/finance', demoRoute + '/events/sample/sample-event-forum?tab=finance']) {
+      for (const path of [demoRoute, demoRoute + '/finance', demoRoute + '/procurement', demoRoute + '/events/sample/sample-event-forum?tab=finance', demoRoute + '/events/sample/sample-event-forum?tab=procurement']) {
         await page.goto(base + path, { waitUntil: 'domcontentloaded' })
         await page.waitForURL(base + '/organizer')
       }
@@ -767,6 +939,8 @@ async function mainTest() {
     if (mode === '--production') verifyProductionAssets()
     done(mode + ' excludes the direct route and desktop and mobile links')
     await context.close()
+  } else if (mode === '--procurement') {
+    await procurementInteractions()
   } else if (mode === '--finance') {
     await financeInteractions()
   } else if (mode === '--operations') {

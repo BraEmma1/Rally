@@ -1,3 +1,5 @@
+import { createProcurement } from '../procurement/fixtures'
+import { changeProcurement, type ProcurementAction } from '../procurement/model'
 import { createFinance } from '../finance/fixtures'
 import { changeFinance, type FinanceAction } from '../finance/model'
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
@@ -17,16 +19,18 @@ interface DepartmentContextValue {
   change: (action: DepartmentChange) => void
   operate: (action: TaskAction) => void
   updateFinance: (action: FinanceAction) => void
+  updateProcurement: (action: ProcurementAction) => void
 }
 
 function createWorkspace(operations: boolean): Workspace {
   const departments = createDepartmentWorkspace()
   if (operations) {
     const workspace = createOperations(departments)
-    return { ...workspace, finance: createFinance(workspace) }
+    return { ...workspace, finance: createFinance(workspace), procurement: createProcurement(workspace) }
   }
   return {
     finance: { budgets: [], expenses: [], revenue: [], requests: [] },
+    procurement: { vendors: [], requests: [], quotes: [], orders: [] },
     ...departments, tasks: [], submissions: [], invitations: [], personId: departments.people[0].id,
   }
 }
@@ -57,6 +61,9 @@ function DepartmentScope({ children, operations }: { children: ReactNode; operat
         : previous),
       operate: (action) => setState((previous) => previous.status === 'ready'
         ? { status: 'ready', data: changeOperations(previous.data, action) }
+        : previous),
+      updateProcurement: (action) => setState((previous) => previous.status === 'ready'
+        ? { status: 'ready', data: { ...previous.data, procurement: changeProcurement(previous.data, action) } }
         : previous),
       updateFinance: (action) => setState((previous) => previous.status === 'ready'
         ? { status: 'ready', data: { ...previous.data, finance: changeFinance(previous.data, action) } }

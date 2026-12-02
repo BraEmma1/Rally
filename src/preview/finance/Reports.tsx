@@ -1,11 +1,12 @@
-﻿import { PreviewLink } from '../previewRouting'
+import { financeWithPurchases } from '../procurement/financeAdapter'
+import { PreviewLink } from '../previewRouting'
 import { Empty, linkStyle, Metrics, Section } from '../operationsUI'
 import type { Workspace } from '../operationsModel'
-import { financeForEvent, financeTotals, money, sum } from './model'
+import { financeForEvent, financeTotals, money, outstandingCosts, sum } from './model'
 import { DepartmentLink, EventLink, FinanceTable, financePath } from './ui'
 
 export function FinanceOverview({ data, eventId = '' }: { data: Workspace; eventId?: string }) {
-  const scope = financeForEvent(data.finance, eventId)
+  const scope = financeForEvent(financeWithPurchases(data), eventId)
   const totals = financeTotals(scope)
   const events = data.events.filter((event) => !eventId || event.id === eventId)
   return <div className="space-y-5">
@@ -17,7 +18,7 @@ export function FinanceOverview({ data, eventId = '' }: { data: Workspace; event
       { label: 'Available balance', value: money(totals.available) },
       { label: 'Expected revenue', value: money(totals.expected) },
     ]} />
-    <p className="text-sm text-gray-600">Available balance is the budget less paid expenses and approved requests awaiting payment.</p>
+    <p className="text-sm text-gray-600">Available balance is the budget less paid expenses and unpaid commitments from approved expense requests and purchase orders.</p>
     {eventId ? <Section title="Manage event finances">
       <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
         {[
@@ -39,9 +40,8 @@ export function FinanceOverview({ data, eventId = '' }: { data: Workspace; event
 }
 
 export function FinancialReports({ data, eventId }: { data: Workspace; eventId: string }) {
-  const scope = financeForEvent(data.finance, eventId)
-  const paidRequests = new Set(scope.expenses.map((row) => row.requestId))
-  const outstanding = scope.requests.filter((row) => row.status === 'Approved' && !paidRequests.has(row.id))
+  const scope = financeForEvent(financeWithPurchases(data), eventId)
+  const outstanding = outstandingCosts(scope)
   const events = data.events.filter((event) => !eventId || event.id === eventId)
   const allocations = scope.budgets.flatMap((budget) => budget.allocations)
   const departments = data.departments.map((department) => {

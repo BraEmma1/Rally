@@ -1,4 +1,4 @@
-﻿import type { Workspace } from '../operationsModel'
+import type { Workspace } from '../operationsModel'
 
 export const categories = ['Venue', 'Production', 'Marketing', 'Travel', 'Hospitality', 'Other'] as const
 export type Category = typeof categories[number]
@@ -28,6 +28,7 @@ export interface Expense extends Cost {
   personId: string
   date: string
   requestId?: string
+  purchaseOrderId?: string
 }
 export interface ExpenseRequest extends Cost {
   id: string
@@ -53,6 +54,7 @@ export interface FinanceState {
   expenses: Expense[]
   requests: ExpenseRequest[]
   revenue: Revenue[]
+  purchaseCommitments?: Cost[]
 }
 
 export type FinanceAction =
@@ -79,14 +81,22 @@ export function financeForEvent(finance: FinanceState, eventId: string): Finance
     expenses: finance.expenses.filter((row) => row.eventId === eventId),
     requests: finance.requests.filter((row) => row.eventId === eventId),
     revenue: finance.revenue.filter((row) => row.eventId === eventId),
+    purchaseCommitments: finance.purchaseCommitments?.filter((row) => row.eventId === eventId),
   } : finance
 }
 
-export function financeTotals(finance: FinanceState) {
+export function outstandingCosts(finance: FinanceState) {
   const paidRequests = new Set(finance.expenses.map((expense) => expense.requestId))
+  return [
+    ...finance.requests.filter((row) => row.status === 'Approved' && !paidRequests.has(row.id)),
+    ...(finance.purchaseCommitments ?? []),
+  ]
+}
+
+export function financeTotals(finance: FinanceState) {
   const budget = sum(finance.budgets, (row) => row.total)
   const actual = sum(finance.expenses, (row) => row.amount)
-  const commitments = sum(finance.requests.filter((row) => row.status === 'Approved' && !paidRequests.has(row.id)), (row) => row.amount)
+  const commitments = sum(outstandingCosts(finance), (row) => row.amount)
   const received = sum(finance.revenue.filter((row) => row.status === 'Received'), (row) => row.amount)
   const expected = sum(finance.revenue.filter((row) => row.status === 'Expected'), (row) => row.amount)
   return { budget, actual, commitments, received, expected, available: budget - actual - commitments, profit: received - actual }

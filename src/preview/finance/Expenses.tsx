@@ -1,10 +1,13 @@
-﻿import { useState, type FormEvent } from 'react'
+import { financeWithPurchases } from '../procurement/financeAdapter'
+import { procurementPath } from '../procurement/paths'
+import { PreviewLink } from '../previewRouting'
+import { useState, type FormEvent } from 'react'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { Input, Label, Select, Textarea } from '@/components/ui/Input'
 import { PreviewSheet } from '../departments/DepartmentDialogs'
 import { dateIn } from '../operationsModel'
-import { dateLabel, Empty, eventName, departmentName, personName, Section, rowStyle } from '../operationsUI'
+import { dateLabel, Empty, eventName, departmentName, linkStyle, personName, Section, rowStyle } from '../operationsUI'
 import { canManageFinance, categories, financeForEvent, isPositive, money, parseMoney, type Cost, type Expense, type ExpenseRequest } from './model'
 import { Choice, DepartmentLink, EventLink, FinanceTable, options, StaffLink, type FinanceProps } from './ui'
 
@@ -15,9 +18,9 @@ export function Expenses({ data, eventId, update }: FinanceProps) {
   const [source, setSource] = useState('')
   const [editing, setEditing] = useState<Expense | 'new' | null>(null)
   const manager = canManageFinance(data)
-  const expenses = financeForEvent(data.finance, eventId).expenses.filter((row) =>
+  const expenses = financeForEvent(financeWithPurchases(data), eventId).expenses.filter((row) =>
     (!departmentId || row.departmentId === departmentId) && (!category || row.category === category)
-    && (!source || (source === 'request' ? !!row.requestId : !row.requestId))
+    && (!source || (source === 'purchase' ? !!row.purchaseOrderId : source === 'request' ? !!row.requestId : !row.requestId && !row.purchaseOrderId))
     && [row.description, eventName(data, row.eventId), departmentName(data, row.departmentId), personName(data, row.personId)]
       .some((value) => value.toLowerCase().includes(query.trim().toLowerCase())),
   ).sort((a, b) => b.date.localeCompare(a.date))
@@ -36,16 +39,18 @@ export function Expenses({ data, eventId, update }: FinanceProps) {
         <option value="">All categories</option>{categories.map((item) => <option key={item}>{item}</option>)}
       </Select>
       <Select aria-label="Expense source filter" value={source} onChange={(event) => setSource(event.target.value)}>
-        <option value="">All sources</option><option value="direct">Direct expense</option><option value="request">Paid request</option>
+        <option value="">All sources</option><option value="direct">Direct expense</option><option value="request">Paid request</option><option value="purchase">Vendor payment</option>
       </Select>
     </div>
     <Section title="Recorded expenses">
       {expenses.length ? <FinanceTable label="Recorded expenses" headers={['Description', 'Event', 'Department', 'Category', 'Recorded by', 'Paid on', 'Amount', 'Actions']}
         rows={expenses.map((row) => ({ id: row.id, cells: [
-          <div className="space-y-1 break-words"><p>{row.description}</p>{row.requestId && <Badge variant="success">Paid request</Badge>}</div>,
+          <div className="space-y-1 break-words"><p>{row.description}</p>{row.requestId && <Badge variant="success">Paid request</Badge>}
+            {row.purchaseOrderId && <Badge variant="success">Vendor payment</Badge>}</div>,
           <EventLink data={data} id={row.eventId} />, <DepartmentLink data={data} id={row.departmentId} />, row.category,
           <StaffLink data={data} id={row.personId} />, dateLabel(row.date), money(row.amount),
-          manager && <Button size="sm" variant="secondary" aria-label={'Edit expense ' + row.description} onClick={() => setEditing(row)}>Edit</Button>,
+          row.purchaseOrderId ? <PreviewLink className={linkStyle} to={procurementPath('payments', row.eventId, { order: row.purchaseOrderId })}>View order payments</PreviewLink> :
+            manager && <Button size="sm" variant="secondary" aria-label={'Edit expense ' + row.description} onClick={() => setEditing(row)}>Edit</Button>,
         ] }))} /> : <Empty>No expenses match this view.</Empty>}
     </Section>
     {editing && manager && <CostEditor data={data} eventId={eventId} update={update}
