@@ -46,6 +46,34 @@ otherwise the stub will not see the traffic). `SHOTS_DIR` sets where screenshots
 Each suite prints `PASS` / `FAIL` lines; `run.cjs` totals them and exits non-zero
 on any failure or crash.
 
+## Department Management preview
+
+From the feature worktree, install the locked dependencies with `npm ci`.
+Run `node tests/browser/departments-preview.cjs --review` to open the guarded
+organizer workspace in a local Chrome window with a synthetic sign-in. Use
+**Departments** in the desktop sidebar or the mobile **More** drawer. Close
+the review window to stop its Vite server. Set `CHROME_PATH` if using Edge
+or a nonstandard Chrome installation.
+
+Run the following in PowerShell from the same worktree for automated checks:
+
+```powershell
+node tests/browser/departments-preview.cjs --test
+node tests/browser/departments-preview.cjs --disabled
+$env:VITE_SUPABASE_URL = 'http://localhost:54321'
+$env:VITE_SUPABASE_ANON_KEY = 'department-preview-stub'
+$env:VITE_RALLY_DEPARTMENTS_PREVIEW = '1'
+npm run build
+if ($LASTEXITCODE -eq 0) { node tests/browser/departments-preview.cjs --production }
+```
+
+The test captures D01?D06 at 1440px, 820px, 390px and 320px. Set `SHOTS_DIR`
+to choose the screenshot directory. The runner intercepts the loopback API
+and blocks external browser requests. The production check uses the build
+created with the flag enabled and verifies its rendered navigation and
+bundled JavaScript. The preview session resets department changes when the
+organization or signed-in identity changes, or when the page is reloaded.
+
 ## Known failures (pre-existing)
 
 These fail on `development` without any change, and are tracked separately. A run that shows them has **not** passed; a run that shows anything else has a new failure.
