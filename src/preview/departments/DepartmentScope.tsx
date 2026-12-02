@@ -1,3 +1,5 @@
+import { createLogistics, emptyLogistics } from '../logistics/fixtures'
+import { changeLogistics, type LogisticsAction } from '../logistics/model'
 import { createProcurement } from '../procurement/fixtures'
 import { changeProcurement, type ProcurementAction } from '../procurement/model'
 import { createFinance } from '../finance/fixtures'
@@ -20,17 +22,19 @@ interface DepartmentContextValue {
   operate: (action: TaskAction) => void
   updateFinance: (action: FinanceAction) => void
   updateProcurement: (action: ProcurementAction) => void
+  updateLogistics: (action: LogisticsAction) => void
 }
 
 function createWorkspace(operations: boolean): Workspace {
   const departments = createDepartmentWorkspace()
   if (operations) {
     const workspace = createOperations(departments)
-    return { ...workspace, finance: createFinance(workspace), procurement: createProcurement(workspace) }
+    return { ...workspace, finance: createFinance(workspace), procurement: createProcurement(workspace), logistics: createLogistics(workspace) }
   }
   return {
     finance: { budgets: [], expenses: [], revenue: [], requests: [] },
     procurement: { vendors: [], requests: [], quotes: [], orders: [] },
+    logistics: emptyLogistics(),
     ...departments, tasks: [], submissions: [], invitations: [], personId: departments.people[0].id,
   }
 }
@@ -61,6 +65,9 @@ function DepartmentScope({ children, operations }: { children: ReactNode; operat
         : previous),
       operate: (action) => setState((previous) => previous.status === 'ready'
         ? { status: 'ready', data: changeOperations(previous.data, action) }
+        : previous),
+      updateLogistics: (action) => setState((previous) => previous.status === 'ready'
+        ? { status: 'ready', data: { ...previous.data, logistics: changeLogistics(previous.data, action) } }
         : previous),
       updateProcurement: (action) => setState((previous) => previous.status === 'ready'
         ? { status: 'ready', data: { ...previous.data, procurement: changeProcurement(previous.data, action) } }

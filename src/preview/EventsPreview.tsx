@@ -1,5 +1,6 @@
 import { useParams, useSearchParams } from 'react-router-dom'
 import { PreviewLink as Link, useIsolatedDemo } from './previewRouting'
+import { LogisticsOverview } from './logistics/LogisticsPreview'
 import { ProcurementOverview } from './procurement/ProcurementPreview'
 import { FinanceOverview } from './finance/Reports'
 import { Badge } from '@/components/ui/Badge'
@@ -17,6 +18,7 @@ export default function EventsPreview({ data }: PreviewProps) {
   const operations = params.get('tab') === 'operations'
   const finance = isolated && params.get('tab') === 'finance'
   const procurement = isolated && params.get('tab') === 'procurement'
+  const logistics = isolated && params.get('tab') === 'logistics'
 
   if (!sampleEventId) return <div className="space-y-5">
     <PageHeader title="Events" description="Explore the Accra Events Collective event portfolio." />
@@ -41,12 +43,13 @@ export default function EventsPreview({ data }: PreviewProps) {
     <Link className={linkStyle} to={paths.events}>← Events</Link>
     <PageHeader title={event.name} description={dateLabel(event.date)} actions={<Badge variant="primary">{stage}</Badge>} />
     <nav aria-label="Event detail" className="flex flex-wrap gap-2 border-b border-gray-200">
-      <button type="button" className={toggleStyle(!operations && !finance && !procurement)} aria-pressed={!operations && !finance && !procurement} onClick={() => setParams({})}>Overview</button>
+      <button type="button" className={toggleStyle(!operations && !finance && !procurement && !logistics)} aria-pressed={!operations && !finance && !procurement && !logistics} onClick={() => setParams({})}>Overview</button>
       <button type="button" className={toggleStyle(operations)} aria-pressed={operations} onClick={() => setParams({ tab: 'operations' })}>Operations</button>
       {isolated && <button type="button" className={toggleStyle(finance)} aria-pressed={finance} onClick={() => setParams({ tab: 'finance' })}>Finance</button>}
       {isolated && <button type="button" className={toggleStyle(procurement)} aria-pressed={procurement} onClick={() => setParams({ tab: 'procurement' })}>Procurement</button>}
+      {isolated && <button type="button" className={toggleStyle(logistics)} aria-pressed={logistics} onClick={() => setParams({ tab: 'logistics' })}>Logistics</button>}
     </nav>
-    {procurement ? <ProcurementOverview data={data} eventId={event.id} /> : finance ? <FinanceOverview data={data} eventId={event.id} /> : operations ? <>
+    {logistics ? <LogisticsOverview data={data} eventId={event.id} /> : procurement ? <ProcurementOverview data={data} eventId={event.id} /> : finance ? <FinanceOverview data={data} eventId={event.id} /> : operations ? <>
       <Metrics items={[
         { label: 'Overall readiness', value: completion(tasks) + '%' },
         { label: 'Event tasks', value: tasks.length },

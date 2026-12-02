@@ -8,6 +8,7 @@ import DepartmentScope from './departments/DepartmentScope'
 import OperationsPreview from './OperationsPreview'
 import FinancePreview from './finance/FinancePreview'
 import ProcurementPreview from './procurement/ProcurementPreview'
+import LogisticsPreview from './logistics/LogisticsPreview'
 
 const sections = [
   { path: 'operations', label: 'Operations Overview' },
@@ -19,6 +20,7 @@ const sections = [
   { path: 'approvals', label: 'Approvals' },
   { path: 'finance', label: 'Finance' },
   { path: 'procurement', label: 'Procurement' },
+  { path: 'logistics', label: 'Logistics' },
 ]
 
 export default function DemoWorkspace() {
@@ -52,6 +54,7 @@ export default function DemoWorkspace() {
           <Route path="approvals/:submissionId?" element={<OperationsPreview module="approvals" />} />
           <Route path="finance/:financeSection?" element={<FinancePreview />} />
           <Route path="procurement/:procurementSection?" element={<ProcurementPreview />} />
+          <Route path="logistics/:logisticsSection?" element={<LogisticsPreview />} />
           <Route path="events" element={<OperationsPreview module="events" />} />
           <Route path="events/sample/:sampleEventId" element={<OperationsPreview module="events" />} />
           <Route path="*" element={<Navigate to={demoPath} replace />} />
