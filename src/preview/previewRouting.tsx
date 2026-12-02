@@ -1,16 +1,19 @@
 import { Link, useMatch, useNavigate, type LinkProps } from 'react-router-dom'
-import { demoPath } from '@/lib/departmentPreview'
+import { demoPath, departmentsPath, liveDepartmentsEnabled, sampleDepartmentsPath } from '@/lib/departmentPreview'
 import { useDepartmentPreview } from './departments/DepartmentScope'
 
 export function useIsolatedDemo() {
   return !!useMatch(demoPath + '/*')
 }
 
-function usePreviewPath() {
+export function usePreviewPath() {
   const isolated = useIsolatedDemo()
   const context = useDepartmentPreview()
   return (to: string) => {
     if (isolated) return demoPath + to.slice('/organizer'.length)
+    if (liveDepartmentsEnabled && (to === departmentsPath || to.startsWith(departmentsPath + '/'))) {
+      return sampleDepartmentsPath + to.slice(departmentsPath.length)
+    }
     if (!context?.unified) return to
     if (to === '/organizer/team') return to + '?view=sample'
     if (to.startsWith('/organizer/team/')) return to.replace('/organizer/team/', '/organizer/team/sample/')

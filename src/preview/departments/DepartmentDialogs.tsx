@@ -55,15 +55,18 @@ export function PreviewSheet({ title, onClose, children }: { title: string; onCl
 
 const buttons = 'flex flex-wrap justify-end gap-2'
 
-export function DepartmentConfirm({ title, text, action, onClose, onConfirm, danger = true }: {
+interface SaveFeedback { busy?: boolean; saveError?: string }
+
+export function DepartmentConfirm({ title, text, action, onClose, onConfirm, danger = true, busy, saveError }: SaveFeedback & {
   title: string; text: string; action: string; onClose: () => void; onConfirm: () => void; danger?: boolean
 }) {
   return (
     <PreviewSheet title={title} onClose={onClose}>
       <p className="mb-5 break-words text-sm leading-relaxed text-gray-600">{text}</p>
+      {saveError && <p role="alert" className="mb-3 text-sm text-error-700">{saveError}</p>}
       <div className={buttons}>
-        <Button data-preview-focus size="lg" variant="secondary" onClick={onClose}>Cancel</Button>
-        <Button size="lg" variant={danger ? 'danger' : 'primary'} onClick={onConfirm}>{action}</Button>
+        <Button data-preview-focus size="lg" variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
+        <Button size="lg" variant={danger ? 'danger' : 'primary'} disabled={busy} onClick={onConfirm}>{action}</Button>
       </div>
     </PreviewSheet>
   )
@@ -71,7 +74,7 @@ export function DepartmentConfirm({ title, text, action, onClose, onConfirm, dan
 
 const blank = { name: '', description: '', responsibilities: '' }
 
-export function DepartmentForm({ department, departments, onClose, onSave }: {
+export function DepartmentForm({ department, departments, onClose, onSave, busy, saveError }: SaveFeedback & {
   department?: Department
   departments: Department[]
   onClose: () => void
@@ -89,12 +92,14 @@ export function DepartmentForm({ department, departments, onClose, onSave }: {
     fields.responsibilities !== initial.responsibilities
 
   function close() {
+    if (busy) return
     if (dirty) setDiscard(true)
     else onClose()
   }
 
   function submit(event: FormEvent) {
     event.preventDefault()
+    if (busy) return
     const validation = validateDepartmentName(departments, fields.name, department?.id ?? '')
     if (validation) {
       setError(validation)
@@ -128,9 +133,10 @@ export function DepartmentForm({ department, departments, onClose, onSave }: {
               onChange={(event) => setFields({ ...fields, responsibilities: event.target.value })}
               placeholder="List the responsibilities this department owns" />
           </div>
+          {saveError && <p role="alert" className="text-sm text-error-700">{saveError}</p>}
           <div className={buttons}>
-            <Button type="button" size="lg" variant="secondary" onClick={close}>Cancel</Button>
-            <Button type="submit" size="lg">{department ? 'Save changes' : 'Create department'}</Button>
+            <Button type="button" size="lg" variant="secondary" disabled={busy} onClick={close}>Cancel</Button>
+            <Button type="submit" size="lg" disabled={busy}>{department ? 'Save changes' : 'Create department'}</Button>
           </div>
         </form>
       </PreviewSheet>
@@ -141,7 +147,7 @@ export function DepartmentForm({ department, departments, onClose, onSave }: {
   )
 }
 
-export function DepartmentPicker({ kind, options, onSave, onClose }: {
+export function DepartmentPicker({ kind, options, onSave, onClose, busy, saveError }: SaveFeedback & {
   kind: 'members' | 'events'
   options: { id: string; name: string; description: string }[]
   onSave: (ids: string[], responsibility: string) => void
@@ -158,7 +164,7 @@ export function DepartmentPicker({ kind, options, onSave, onClose }: {
     <PreviewSheet title={title} onClose={onClose}>
       <form className="space-y-4" onSubmit={(event) => {
         event.preventDefault()
-        if (selected.length) onSave(selected, responsibility)
+        if (!busy && selected.length) onSave(selected, responsibility)
       }}>
         <div>
           <Label htmlFor={label}>Search {members ? 'organization members' : 'eligible events'}</Label>
@@ -191,9 +197,10 @@ export function DepartmentPicker({ kind, options, onSave, onClose }: {
         </div>}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="text-sm text-gray-600" aria-live="polite">{selected.length} selected</span>
+          {saveError && <p role="alert" className="text-sm text-error-700">{saveError}</p>}
           <div className={buttons}>
-            <Button type="button" size="lg" variant="secondary" onClick={onClose}>Cancel</Button>
-            <Button type="submit" size="lg" disabled={!selected.length}>{title}</Button>
+            <Button type="button" size="lg" variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
+            <Button type="submit" size="lg" disabled={busy || !selected.length}>{title}</Button>
           </div>
         </div>
       </form>
@@ -201,7 +208,7 @@ export function DepartmentPicker({ kind, options, onSave, onClose }: {
   )
 }
 
-export function LeadForm({ people, lead, onSave, onClose }: {
+export function LeadForm({ people, lead, onSave, onClose, busy, saveError }: SaveFeedback & {
   people: PreviewPerson[]
   lead?: PreviewPerson
   onSave: (personId: string | null) => void
@@ -217,7 +224,7 @@ export function LeadForm({ people, lead, onSave, onClose }: {
       <PreviewSheet title="Manage department lead" onClose={onClose}>
         <form className="space-y-4" onSubmit={(event) => {
           event.preventDefault()
-          if (changed) {
+          if (!busy && changed) {
             if (lead) setConfirm(true)
             else onSave(candidate?.id ?? null)
           }
@@ -230,9 +237,10 @@ export function LeadForm({ people, lead, onSave, onClose }: {
               {people.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
             </Select>
           </div>
+          {saveError && !confirm && <p role="alert" className="text-sm text-error-700">{saveError}</p>}
           <div className={buttons}>
-            <Button type="button" size="lg" variant="secondary" onClick={onClose}>Cancel</Button>
-            <Button type="submit" size="lg" disabled={!changed}>Save lead</Button>
+            <Button type="button" size="lg" variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
+            <Button type="submit" size="lg" disabled={busy || !changed}>Save lead</Button>
           </div>
         </form>
       </PreviewSheet>
@@ -241,7 +249,7 @@ export function LeadForm({ people, lead, onSave, onClose }: {
         text={candidate ? candidate.name + ' will replace ' + lead.name + '. Both remain in the department.'
           : lead.name + ' will remain a department member and the lead position will be unassigned.'}
         action={candidate ? 'Replace lead' : 'Remove lead'} danger={!candidate}
-        onClose={() => setConfirm(false)} onConfirm={() => onSave(candidate?.id ?? null)} />}
+        busy={busy} saveError={saveError} onClose={() => { if (!busy) setConfirm(false) }} onConfirm={() => onSave(candidate?.id ?? null)} />}
     </>
   )
 }
