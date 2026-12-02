@@ -95,6 +95,7 @@ export function Attendees({ result }: ViewProps) {
     { title: 'Attendee categories', rows: series(result.cohorts, (row) => row.category) },
     { title: 'Age groups', rows: series(result.cohorts, (row) => row.age) },
     { title: 'Gender (self-described)', rows: series(result.cohorts, (row) => row.gender) },
+    { title: 'Attendee country', rows: series(result.cohorts, (row) => row.country).sort((a, b) => b.registrations - a.registrations) },
     { title: 'Registration sources', rows: series(result.cohorts, (row) => row.source) },
   ]
   return <div className="space-y-5">

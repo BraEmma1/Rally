@@ -7,6 +7,7 @@ export interface Cohort {
   category: string
   age: string
   gender: string
+  country: string
   source: string
   registrations: number
   attended: number
@@ -39,19 +40,19 @@ export const emptyHistory = (): AnalyticsHistory => ({ cohorts: [], partners: []
 export function createHistory({ events }: DepartmentWorkspace): AnalyticsHistory {
   const [summit, market, showcase] = events
   const groups = [
-    ['Industry professional', '25–34', 'Women', 'Direct'],
-    ['Founder', '35–44', 'Men', 'Partner referral'],
-    ['Student', '18–24', 'Women', 'Social campaign'],
-    ['Community member', '45+', 'Undisclosed', 'Email campaign'],
-    ['Industry professional', '35–44', 'Men', 'Direct'],
-    ['Founder', '25–34', 'Nonbinary', 'Partner referral'],
+    ['Industry professional', '25–34', 'Women', 'Direct', 'Ghana'],
+    ['Founder', '35–44', 'Men', 'Partner referral', 'Nigeria'],
+    ['Student', '18–24', 'Women', 'Social campaign', 'Ghana'],
+    ['Community member', '45+', 'Undisclosed', 'Email campaign', 'Côte d’Ivoire'],
+    ['Industry professional', '35–44', 'Men', 'Direct', 'Ghana'],
+    ['Founder', '25–34', 'Nonbinary', 'Partner referral', 'Kenya'],
   ]
   const cohorts = events.flatMap((event, index) => Array.from({ length: 6 }, (_, week) => week).flatMap((week) =>
-    groups.map(([category, age, gender, source], group) => {
+    groups.map(([category, age, gender, source, country], group) => {
       const registrations = 3 + week + group - index + ((group + week) % 3) * 2
       const attended = Math.round(registrations * (0.65 + ((group + index) % 4) * 0.07))
       return {
-        eventId: event.id, date: dateIn(-41 + week * 7 + index * 2), category, age, gender, source, registrations, attended,
+        eventId: event.id, date: dateIn(-41 + week * 7 + index * 2), category, age, gender, source, country, registrations, attended,
         sessionParticipants: Math.round(attended * (0.62 + index * 0.06)),
         networked: Math.round(attended * (0.48 + (group % 3) * 0.08)),
       }
