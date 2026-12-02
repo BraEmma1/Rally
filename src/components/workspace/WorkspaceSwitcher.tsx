@@ -9,6 +9,7 @@ import {
   type RefObject,
 } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { workspaceDestination } from '@/lib/departmentPreview'
 import { Check, ChevronDown, ChevronsUpDown, RefreshCw, X } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 import { useOrganizer } from '@/context/OrganizerContext'
@@ -16,7 +17,6 @@ import { Avatar } from '@/components/ui/Avatar'
 import { Badge } from '@/components/ui/Badge'
 import { cn, initials } from '@/lib/utils'
 import {
-  pathAfterSwitch,
   workspaceEntries,
   type OrganizationWorkspace,
   type WorkspaceEntry,
@@ -66,7 +66,7 @@ export function useWorkspaceSwitcher() {
       // One render: the page for the previous organization unmounts (the
       // organizer area keys its pages by organization) and the new
       // organization's section loads with an empty slate.
-      navigate(pathAfterSwitch(location.pathname))
+      navigate(workspaceDestination(location.pathname))
       selectOrganization(entry.id)
     },
     [navigate, location.pathname, organization, selectOrganization]

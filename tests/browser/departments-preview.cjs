@@ -1,0 +1,487 @@
+// Local organizer fixture. Auth and membership requests are intercepted, and
+// every non-loopback browser request is blocked. The preview makes no API writes.
+const assert = require('node:assert/strict')
+const { spawn } = require('node:child_process')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { setTimeout: delay } = require('node:timers/promises')
+const { chromium } = require('playwright-core')
+const { launchBrowser } = require('./launch.cjs')
+
+const mode = process.argv[2] || '--test'
+assert.ok(['--test', '--review', '--disabled', '--production'].includes(mode), 'Unknown preview test mode')
+const port = mode === '--production' ? 5238 : mode === '--disabled' ? 5239 : 5237
+const base = 'http://127.0.0.1:' + port
+const api = 'http://localhost:54321'
+const route = '/organizer/departments'
+const notice = 'Development preview — sample data'
+const uid = 'd0100000-0000-4000-8000-000000000001'
+const uid2 = 'd0100000-0000-4000-8000-000000000002'
+const output = process.env.SHOTS_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'rally-departments-'))
+const checks = []
+const capture = []
+const writes = []
+const shellReadRpcs = new Set([
+  'organization_member_directory',
+  'organization_event_counts',
+  'organization_invitation_list',
+])
+const errors = []
+let browser
+let serverLog = ''
+
+const env = {
+  ...process.env,
+  VITE_SUPABASE_URL: api,
+  VITE_SUPABASE_ANON_KEY: 'department-preview-stub',
+  VITE_RALLY_DEPARTMENTS_PREVIEW: mode === '--disabled' ? '0' : '1',
+}
+const vite = require.resolve('vite/package.json').replace(/package\.json$/, 'bin/vite.js')
+const server = spawn(process.execPath,
+  [vite, ...(mode === '--production' ? ['preview'] : []), '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+  { env, windowsHide: true })
+server.stdout.on('data', (value) => { serverLog += value })
+server.stderr.on('data', (value) => { serverLog += value })
+
+function testSession(id) {
+  const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')
+  const body = Buffer.from(JSON.stringify({ sub: id, role: 'authenticated', exp: 4102444800 })).toString('base64url')
+  return {
+    access_token: header + '.' + body + '.fixture',
+    refresh_token: 'test-refresh-' + id, token_type: 'bearer', expires_in: 3600, expires_at: 4102444800,
+    user: { id, aud: 'authenticated', role: 'authenticated', email: 'fixture@example.test', app_metadata: {}, user_metadata: {} },
+  }
+}
+
+function organization(id, name, owner) {
+  return {
+    organization_id: id, organization_name: name, organization_slug: id, organization_description: '',
+    organization_logo_url: '', organization_website: '', organization_type: 'organizer', approval_status: 'approved',
+    archived_at: null, organization_created_by: owner, organization_created_at: '2026-01-01',
+    organization_updated_at: '2026-01-01', organization_role: 'owner', joined_at: '2026-01-01', event_assignments: [],
+  }
+}
+
+function caller(request) {
+  try {
+    const token = request.headers().authorization.split(' ')[1]
+    return JSON.parse(Buffer.from(token.split('.')[1], 'base64url')).sub
+  } catch {
+    return null
+  }
+}
+
+async function fixture(pageContext) {
+  await pageContext.addInitScript((session) => {
+    if (!sessionStorage.getItem('department-browser-fixture')) {
+      localStorage.setItem('sb-localhost-auth-token', JSON.stringify(session))
+      sessionStorage.setItem('department-browser-fixture', 'seeded')
+    }
+  }, testSession(uid))
+  await pageContext.route('**/*', async (intercept) => {
+    const req = intercept.request()
+    const url = new URL(req.url())
+    if (url.origin === base) return intercept.continue()
+    if (url.origin !== api) return intercept.abort()
+    const method = req.method()
+    if (/sample-department|Technical Support|Only First Organizer|Regional Founders Forum/i
+      .test(decodeURIComponent(req.url()) + (req.postData() ?? ''))) {
+      writes.push('Synthetic department data in ' + method + ' ' + url.pathname)
+      return intercept.abort()
+    }
+    const headers = {
+      'access-control-allow-origin': '*',
+      'access-control-allow-headers': '*',
+      'access-control-allow-methods': '*',
+      'content-range': '0-0/0',
+    }
+    const respond = (data) => intercept.fulfill({ status: 200, headers, json: data })
+    if (method === 'OPTIONS' || method === 'HEAD') return intercept.fulfill({ status: 204, headers })
+    const name = url.pathname.split('/').pop()
+    const id = caller(req)
+    if (name === 'logout') return intercept.fulfill({ status: 204, headers })
+    if (name === 'token') return respond(testSession(uid2))
+    if (method === 'POST' && url.pathname === '/rest/v1/rpc/' + name && shellReadRpcs.has(name)) return respond([])
+    if (name === 'get_my_organization_access') {
+      return respond(id ? [
+        organization('review-shell-alpha', 'Review Workspace Alpha', id),
+        ...(id === uid ? [organization('review-shell-beta', 'Review Workspace Beta', id)] : []),
+      ] : [])
+    }
+    if (method === 'GET') {
+      const single = (req.headers().accept || '').includes('pgrst.object')
+      const rows = name === 'user_accounts' ? [{ user_id: id, account_type: 'organizer', status: 'active' }]
+        : name === 'profiles' ? [{ id, full_name: id === uid2 ? 'Second Fixture Organizer' : 'Fixture Organizer',
+            email: 'fixture@example.test', photo_url: '', job_title: 'Organizer', company: 'Shell Fixture' }]
+        : []
+      return respond(single ? rows[0] ?? null : rows)
+    }
+    writes.push(method + ' ' + url.pathname)
+    return intercept.fulfill({ status: 403, headers, json: { message: 'Writes are blocked in this browser fixture.' } })
+  })
+}
+
+async function open(width, height, pathname = route) {
+  const context = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' })
+  await fixture(context)
+  const page = await context.newPage()
+  page.on('pageerror', (error) => errors.push(error.message))
+  await page.goto(base + pathname, { waitUntil: 'domcontentloaded' })
+  return { context, page }
+}
+
+function done(name) {
+  checks.push(name)
+  console.log('PASS', name)
+}
+const button = (page, name) => page.getByRole('button', { name, exact: true })
+const tab = (page, name) => page.getByRole('tab', { name, exact: true })
+const heading = (page, name) => page.getByRole('heading', { level: 1, name, exact: true })
+const dialog = (page, name) => page.getByRole('dialog', { name, exact: true })
+const main = (page) => page.getByRole('main')
+const view = (page, name) => main(page).getByRole('link', { name: 'View ' + name, exact: true })
+
+async function overflow(page, label) {
+  const dimensions = await page.evaluate(() => {
+    const viewport = window.innerWidth
+    const documentWidth = document.documentElement.scrollWidth
+    const dialogsFit = Array.from(document.querySelectorAll('main [role="dialog"] > div'))
+      .every((box) => box.scrollWidth <= box.clientWidth + 1)
+    if (documentWidth <= viewport && dialogsFit) return null
+    return {
+      viewport, documentWidth, dialogsFit,
+      overflowing: Array.from(document.querySelectorAll('body *'))
+        .filter((element) => element.getBoundingClientRect().right > viewport + 1)
+        .slice(0, 10).map((element) => [element.tagName, element.textContent?.trim().slice(0, 60), element.getBoundingClientRect().right]),
+    }
+  })
+  if (dimensions) throw new Error('Horizontal overflow on ' + label + ': ' + JSON.stringify(dimensions))
+}
+
+async function shot(page, label) {
+  await overflow(page, label)
+  const openDialog = page.getByRole('dialog')
+  if (await openDialog.count()) {
+    const box = await openDialog.boundingBox()
+    const viewport = page.viewportSize()
+    assert.deepEqual(box, { x: 0, y: 0, width: viewport.width, height: viewport.height },
+      'Dialog overlay should cover the viewport on ' + label)
+  }
+  const name = label + '.png'
+  await page.screenshot({ path: path.join(output, name), animations: 'disabled' })
+  capture.push(name)
+}
+
+async function create(page, name, description = '') {
+  await button(main(page), 'New department').click()
+  const sheet = dialog(page, 'New department')
+  await sheet.getByLabel('Department name').fill(name)
+  if (description) await sheet.getByLabel('Description').fill(description)
+  await button(sheet, 'Create department').click()
+  await view(page, name).waitFor()
+}
+
+async function captureScreens(width, height, label) {
+  const { context, page } = await open(width, height, '/organizer')
+  if (width < 768) {
+    await button(page, 'More menu').click()
+    const menu = dialog(page, 'Organizer menu')
+    await menu.getByRole('link', { name: 'Departments', exact: true }).click()
+    await menu.waitFor({ state: 'hidden' })
+  } else {
+    await page.getByRole('link', { name: 'Departments', exact: true }).click()
+  }
+
+  await heading(page, 'Departments').waitFor()
+  await view(page, 'Event Operations').waitFor()
+  await shot(page, label + '-D01-directory')
+
+  await button(main(page), 'New department').click()
+  await dialog(page, 'New department').getByLabel('Department name').waitFor()
+  await shot(page, label + '-D02-create')
+  await button(dialog(page, 'New department'), 'Cancel').click()
+
+  await view(page, 'Event Operations').click()
+  await heading(page, 'Event Operations').waitFor()
+  await shot(page, label + '-D03-detail')
+  await button(main(page), 'Edit department').click()
+  await dialog(page, 'Edit department').getByLabel('Department name').waitFor()
+  await shot(page, label + '-D02-edit')
+  await button(dialog(page, 'Edit department'), 'Cancel').click()
+
+  await tab(page, 'Members').click()
+  await main(page).getByText('Eli Duarte de la Cruz-Santiago', { exact: true }).waitFor()
+  await shot(page, label + '-D04-members')
+  await button(main(page), 'Add members').click()
+  await dialog(page, 'Add members').getByLabel('Search organization members').waitFor()
+  await shot(page, label + '-D04-add-members')
+  await button(dialog(page, 'Add members'), 'Cancel').click()
+
+  await button(main(page), 'Manage lead').click()
+  await dialog(page, 'Manage department lead').getByLabel('Department lead').waitFor()
+  await shot(page, label + '-D05-lead')
+  await button(dialog(page, 'Manage department lead'), 'Cancel').click()
+
+  await tab(page, 'Events').click()
+  await main(page).getByText('Regional Founders Forum', { exact: true }).waitFor()
+  await shot(page, label + '-D06-events')
+  await button(main(page), 'Assign events').click()
+  await dialog(page, 'Assign events').getByLabel('Search eligible events').waitFor()
+  await shot(page, label + '-D06-assign-events')
+  await button(dialog(page, 'Assign events'), 'Cancel').click()
+
+  await button(main(page), 'Archive').click()
+  await dialog(page, 'Archive department?').waitFor()
+  await shot(page, label + '-archive-confirmation')
+  await button(dialog(page, 'Archive department?'), 'Archive department').click()
+  await button(main(page), 'Restore').waitFor()
+  await shot(page, label + '-archived')
+  done(width + 'px directory, detail, dialogs, members, leadership, events and archive fit')
+  await context.close()
+}
+
+async function interactions() {
+  const { context, page } = await open(1440, 1000)
+  await view(page, 'Event Operations').waitFor()
+  const container = main(page)
+  assert.equal(await container.getByText(notice, { exact: true }).count(), 1)
+
+  await container.getByLabel('Status', { exact: true }).selectOption('archived')
+  assert.equal(await view(page, 'Finance and Administration').count(), 1)
+  assert.equal(await view(page, 'Event Operations').count(), 0)
+  await container.getByLabel('Search departments').fill('no matches at all')
+  await container.getByRole('heading', { name: 'No departments match your filters' }).waitFor()
+  await button(container, 'Clear filters').click()
+  await view(page, 'Event Operations').waitFor()
+  done('search, archive filter and no-results recovery')
+
+  await button(container, 'New department').click()
+  const sheet = dialog(page, 'New department')
+  const name = sheet.getByLabel('Department name')
+  await name.waitFor()
+  await page.waitForFunction(() => document.activeElement?.matches('input[required]'))
+  await page.keyboard.press('Shift+Tab')
+  assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Close dialog')
+  await page.keyboard.press('Shift+Tab')
+  assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), 'Create department')
+  await button(sheet, 'Create department').click()
+  await sheet.getByRole('alert').getByText('Enter a department name.').waitFor()
+  await name.fill(' EVENT    operations ')
+  await button(sheet, 'Create department').click()
+  await sheet.getByRole('alert').getByText('A department with this name already exists.').waitFor()
+  await page.keyboard.press('Escape')
+  const discard = dialog(page, 'Discard unsaved changes?')
+  await discard.waitFor()
+  await button(discard, 'Cancel').click()
+  assert.equal(await name.inputValue(), ' EVENT    operations ')
+  await button(sheet, 'Cancel').click()
+  await button(discard, 'Discard changes').click()
+  await sheet.waitFor({ state: 'hidden' })
+  await page.waitForFunction(() => document.activeElement?.textContent.trim() === 'New department')
+  done('required and duplicate validation, Escape, focus trap, discard confirmation and focus return')
+
+  const longName = 'Worldwide-Production-Support-and-Cross-Department-Accessibility-Coordination-' + 'A'.repeat(19)
+  await create(page, longName, 'Production support for workshops.')
+  await view(page, longName).click()
+  await heading(page, longName).waitFor()
+  await page.setViewportSize({ width: 320, height: 820 })
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('main')).paddingLeft === '0px')
+  await overflow(page, 'long department name at 320px')
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await button(container, 'Edit department').click()
+  const edit = dialog(page, 'Edit department')
+  await edit.getByLabel('Department name').fill('Technical Support')
+  await edit.getByLabel('Responsibilities', { exact: true }).fill('Prepare audio and video for each session.')
+  await button(edit, 'Save changes').click()
+  await heading(page, 'Technical Support').waitFor()
+  await container.getByText('Prepare audio and video for each session.', { exact: true }).waitFor()
+  await container.getByText('Unassigned', { exact: true }).waitFor()
+  done('create without a lead, long names at 320px and edit persisted between routes')
+
+  await tab(page, 'Overview').focus()
+  await page.keyboard.press('ArrowRight')
+  await container.getByRole('heading', { name: 'No members assigned' }).waitFor()
+  assert.equal(await tab(page, 'Members').getAttribute('aria-selected'), 'true')
+  await button(container, 'Add members').click()
+  const people = dialog(page, 'Add members')
+  await people.getByLabel('Search organization members').fill('Jordan')
+  await people.getByRole('checkbox', { name: /Jordan Okafor/ }).check()
+  await people.getByLabel('Search organization members').fill('Amara')
+  await people.getByRole('checkbox', { name: /Amara Bello/ }).check()
+  await people.getByLabel('Responsibility for selected members').fill('Audio checks')
+  await button(people, 'Add members').click()
+  await container.getByText('Jordan Okafor', { exact: true }).waitFor()
+  await container.getByText('Amara Bello', { exact: true }).waitFor()
+  await button(container, 'Add members').click()
+  assert.equal(await people.getByRole('checkbox', { name: /Jordan Okafor/ }).count(), 0)
+  await button(people, 'Cancel').click()
+  done('keyboard detail tabs, multi-select membership and duplicate eligibility')
+
+  await button(container, 'Manage lead').click()
+  const leadership = dialog(page, 'Manage department lead')
+  const select = leadership.getByLabel('Department lead', { exact: true })
+  await select.selectOption({ label: 'Jordan Okafor' })
+  await button(leadership, 'Save lead').click()
+  await container.getByText('Department lead updated.', { exact: true }).waitFor()
+  await button(container, 'Manage lead').click()
+  await select.selectOption({ label: 'Amara Bello' })
+  await button(leadership, 'Save lead').click()
+  await button(dialog(page, 'Replace department lead?'), 'Replace lead').click()
+  await container.getByRole('listitem').filter({ hasText: 'Amara Bello' }).getByText('Lead', { exact: true }).waitFor()
+  await button(container, 'Manage lead').click()
+  await select.selectOption({ label: 'Unassigned' })
+  await button(leadership, 'Save lead').click()
+  await button(dialog(page, 'Remove department lead?'), 'Remove lead').click()
+  await container.getByText('Department lead unassigned.', { exact: true }).waitFor()
+  await button(container, 'Manage lead').click()
+  await select.selectOption({ label: 'Amara Bello' })
+  await button(leadership, 'Save lead').click()
+  await button(container, 'Remove Amara Bello').click()
+  const removal = dialog(page, 'Remove department member?')
+  await removal.getByText(/lead position will become unassigned/).waitFor()
+  await button(removal, 'Remove member').click()
+  await container.getByText('Member removed. The department lead is now unassigned.', { exact: true }).waitFor()
+  await container.getByText('Jordan Okafor', { exact: true }).waitFor()
+  done('lead appoint, replace, remove and explicit vacancy when a lead leaves')
+
+  await tab(page, 'Events').click()
+  await container.getByRole('heading', { name: 'No events assigned' }).waitFor()
+  await button(container, 'Assign events').click()
+  const events = dialog(page, 'Assign events')
+  assert.equal(await events.getByRole('checkbox', { name: /Partner Planning Retreat/ }).count(), 0)
+  await events.getByLabel('Search eligible events').fill('Market')
+  await events.getByRole('checkbox', { name: /City Makers Market/ }).check()
+  await events.getByLabel('Search eligible events').fill('Forum')
+  await events.getByRole('checkbox', { name: /Regional Founders Forum/ }).check()
+  await button(events, 'Assign events').click()
+  await container.getByText('City Makers Market', { exact: true }).waitFor()
+  await container.getByText('Regional Founders Forum', { exact: true }).waitFor()
+  await button(container, 'Assign events').click()
+  assert.equal(await events.getByRole('checkbox', { name: /City Makers Market/ }).count(), 0)
+  await button(events, 'Cancel').click()
+  await button(container, 'Remove assignment for City Makers Market').click()
+  await button(dialog(page, 'Remove event assignment?'), 'Remove assignment').click()
+  await container.getByText('City Makers Market', { exact: true }).waitFor({ state: 'hidden' })
+  await button(container, 'Assign events').click()
+  await events.getByRole('checkbox', { name: /City Makers Market/ }).waitFor()
+  await button(events, 'Cancel').click()
+  done('event search, multiple assignments, archived and duplicate exclusion, and reversible removal')
+
+  await button(container, 'Archive').click()
+  await button(dialog(page, 'Archive department?'), 'Archive department').click()
+  await button(container, 'Restore').waitFor()
+  assert.equal(await button(container, 'Assign events').count(), 0)
+  await container.getByText('Regional Founders Forum', { exact: true }).waitFor()
+  await tab(page, 'Members').click()
+  assert.equal(await button(container, 'Add members').count(), 0)
+  await container.getByText('Jordan Okafor', { exact: true }).waitFor()
+  await button(container, 'Restore').click()
+  await button(container, 'Add members').waitFor()
+  await tab(page, 'Overview').click()
+  await container.getByText('Unassigned', { exact: true }).waitFor()
+  done('archive blocks edits and preserves members, lead state and assignments through restore')
+
+  await container.getByRole('link', { name: 'Departments', exact: true }).click()
+  await view(page, 'Technical Support').waitFor()
+  await page.getByRole('link', { name: 'Team', exact: true }).click()
+  await heading(page, 'Team').waitFor()
+  await page.getByRole('link', { name: 'Departments', exact: true }).click()
+  await view(page, 'Technical Support').waitFor()
+  await view(page, 'Technical Support').click()
+  const switcher = page.getByRole('button', { name: /Switch workspace.*Review Workspace Alpha/ }).first()
+  await switcher.click()
+  await page.getByRole('menuitemradio', { name: /Review Workspace Beta/ }).click()
+  await heading(page, 'Departments').waitFor()
+  await view(page, 'Event Operations').waitFor()
+  assert.equal(await view(page, 'Technical Support').count(), 0)
+  done('preview state survives section navigation and resets on organization switch')
+
+  await create(page, 'Only First Organizer')
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+  await page.waitForURL(base + '/login')
+  await page.goto(base + route + '/sample-department-operations', { waitUntil: 'domcontentloaded' })
+  await page.waitForURL(base + '/login')
+  assert.equal(await page.getByText(notice, { exact: true }).count(), 0)
+  done('signed-out department detail links require sign-in')
+  await page.getByLabel('Email', { exact: true }).fill('second@example.test')
+  await page.getByLabel('Password', { exact: true }).fill('fixture-password')
+  await button(page, 'Sign in').click()
+  await page.getByRole('link', { name: 'Departments', exact: true }).click()
+  await view(page, 'Event Operations').waitFor()
+  assert.equal(await view(page, 'Only First Organizer').count(), 0)
+  assert.equal(await view(page, 'Technical Support').count(), 0)
+  const stored = await page.evaluate(() => Object.entries(localStorage).map((entry) => entry.join(' ')).join('\n'))
+  assert.doesNotMatch(stored, /Technical Support|Only First Organizer|sample-department|Regional Founders Forum/)
+  assert.deepEqual(writes, [])
+  done('identity change clears prototype state and prototype actions create no API writes or saved department data')
+  await context.close()
+}
+
+function verifyProductionAssets() {
+  const root = path.resolve('dist/assets')
+  const scripts = fs.readdirSync(root).filter((name) => /\.m?js$/.test(name))
+  assert.ok(scripts.length, 'Build assets are missing')
+  for (const file of scripts) {
+    const source = fs.readFileSync(path.join(root, file), 'utf8')
+    assert.doesNotMatch(source, /\/organizer\/departments|sample-department-organization|Development preview — sample data|Regional Founders Forum/,
+      'Prototype leaked into ' + file)
+  }
+  done('production JavaScript contains no department endpoints, UI notice or synthetic fixture')
+}
+
+async function mainTest() {
+  for (let attempts = 0; ; attempts++) {
+    if (server.exitCode !== null) throw new Error('Local Vite exited: ' + serverLog)
+    try {
+      if ((await fetch(base)).ok) break
+    } catch { /* wait for the loopback preview */ }
+    if (attempts >= 100) throw new Error('Local Vite did not start: ' + serverLog)
+    await delay(100)
+  }
+
+  if (mode === '--review') {
+    browser = await chromium.launch(process.env.CHROME_PATH
+      ? { executablePath: process.env.CHROME_PATH, headless: false }
+      : { channel: 'chrome', headless: false })
+    const { page } = await open(1440, 1000)
+    await view(page, 'Event Operations').waitFor()
+    console.log('Local fixture review is open. Close the browser to stop the preview.')
+    await new Promise((resolve) => { browser.once('disconnected', resolve); page.once('close', resolve) })
+    return
+  }
+
+  browser = await launchBrowser()
+  if (mode === '--disabled' || mode === '--production') {
+    const { context, page } = await open(1440, 1000)
+    await page.waitForURL(base + '/organizer')
+    await page.getByRole('link', { name: 'Team', exact: true }).waitFor()
+    assert.equal(await page.getByRole('link', { name: 'Departments', exact: true }).count(), 0)
+    assert.equal(await page.getByText(notice, { exact: true }).count(), 0)
+    await page.setViewportSize({ width: 320, height: 820 })
+    await button(page, 'More menu').click()
+    assert.equal(await dialog(page, 'Organizer menu').getByRole('link', { name: 'Departments', exact: true }).count(), 0)
+    if (mode === '--production') verifyProductionAssets()
+    done(mode + ' excludes the direct route and desktop and mobile links')
+    await context.close()
+  } else {
+    fs.mkdirSync(output, { recursive: true })
+    await interactions()
+    for (const [width, height, label] of [[1440, 1000, 'desktop'], [820, 1024, 'tablet'], [390, 844, 'mobile-390'], [320, 820, 'mobile-320']]) {
+      await captureScreens(width, height, label)
+    }
+    assert.deepEqual(writes, [])
+    assert.deepEqual(errors, [])
+    done('no browser page errors or backend mutations')
+    console.log('Screenshots', capture.length, output)
+  }
+  console.log('TOTAL', checks.length, 'PASS')
+}
+
+mainTest().catch((error) => {
+  console.error(error)
+  process.exitCode = 1
+}).finally(async () => {
+  await browser?.close().catch(() => {})
+  server.kill()
+})

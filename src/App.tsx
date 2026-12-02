@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
+import { departmentPreviewEnabled, departmentsPath } from '@/lib/departmentPreview'
 import {
   OrganizerProvider,
   useOrganizer,
@@ -208,6 +209,10 @@ function OrganizerInvitationsEntry() {
   )
 }
 
+const DepartmentPreviewPage = departmentPreviewEnabled
+  ? lazy(() => import('@/preview/departments/DepartmentPage'))
+  : null
+
 export default function App() {
   const { session, account, loading, isRecovery } = useAuth()
 
@@ -335,6 +340,10 @@ export default function App() {
         <Route path="/organizer/partners" element={<PartnersPage />} />
         <Route path="/organizer/partners/:partnerId" element={<OrganizationPartnerPage />} />
         <Route path="/organizer/team" element={<TeamPage />} />
+        {DepartmentPreviewPage && (
+          <Route path={departmentsPath + '/:departmentId?'}
+            element={<Suspense fallback={<Spinner size="lg" />}><DepartmentPreviewPage /></Suspense>} />
+        )}
         <Route path="/organizer/settings" element={<OrganizationSettingsPage />} />
       </Route>
 

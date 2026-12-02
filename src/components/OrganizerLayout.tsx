@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   ArrowLeft,
@@ -7,6 +7,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Handshake,
+  Layers3,
   LayoutDashboard,
   LogOut,
   Mail,
@@ -31,7 +32,13 @@ import {
   WorkspaceSheet,
 } from '@/components/workspace/WorkspaceSwitcher'
 import { cn } from '@/lib/utils'
-import { pathAfterSwitch, workspaceScopeKey } from '@/lib/workspaces'
+import { workspaceScopeKey } from '@/lib/workspaces'
+import { departmentPreviewEnabled, departmentsPath, workspaceDestination } from '@/lib/departmentPreview'
+import { LoadingState } from '@/components/ui/States'
+
+const DepartmentScope = departmentPreviewEnabled
+  ? lazy(() => import('@/preview/departments/DepartmentScope'))
+  : null
 
 const navItems = [
   { to: '/organizer', label: 'Dashboard', icon: LayoutDashboard, end: true },
@@ -39,6 +46,7 @@ const navItems = [
   { to: '/organizer/people', label: 'People', icon: UserCircle, end: false },
   { to: '/organizer/partners', label: 'Partners', icon: Handshake, end: false },
   { to: '/organizer/team', label: 'Team', icon: Users, end: false },
+  ...(departmentPreviewEnabled ? [{ to: departmentsPath, label: 'Departments', icon: Layers3, end: false }] : []),
   { to: '/organizer/invitations', label: 'My invitations', icon: Mail, end: false },
   { to: '/organizer/settings', label: 'Settings', icon: Settings, end: false },
 ]
@@ -130,7 +138,7 @@ export default function OrganizerLayout() {
   const lostId = lostAccess?.id ?? null
   useEffect(() => {
     if (!lostId) return
-    const target = pathAfterSwitch(location.pathname)
+    const target = workspaceDestination(location.pathname)
     if (target !== location.pathname) navigate(target, { replace: true })
     // Deliberately keyed on the lost organization only: this runs once when
     // access is lost, not on every navigation that follows.
@@ -158,6 +166,8 @@ export default function OrganizerLayout() {
     await signOut()
     navigate('/login')
   }
+
+  const outlet = <Outlet key={workspaceScopeKey(location.pathname, organization?.id ?? null)} />
 
   const nav = (onNavigate?: () => void) => (
     <nav className="space-y-1">
@@ -430,7 +440,11 @@ export default function OrganizerLayout() {
           {/* Keyed by workspace: a switch unmounts the previous organization's
               page — its data and any request still in flight — instead of
               showing it under the new organization's name. */}
-          <Outlet key={workspaceScopeKey(location.pathname, organization?.id ?? null)} />
+          {DepartmentScope ? (
+            <Suspense fallback={<LoadingState message="Loading organizer workspace…" />}>
+              <DepartmentScope>{outlet}</DepartmentScope>
+            </Suspense>
+          ) : outlet}
         </div>
       </main>
 

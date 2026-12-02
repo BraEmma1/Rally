@@ -1,11 +1,15 @@
-import { NavLink } from 'react-router-dom'
+import { NavLink, useLocation } from 'react-router-dom'
 import { CalendarRange, Handshake, Home, Menu, UserCircle, Users } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { departmentPreviewEnabled, departmentsPath } from '@/lib/departmentPreview'
 
 // Fixed organizer bottom navigation, distinct from the attendee bar so neither
 // experience leaks into the other. "More" opens the organizer drawer instead of
 // routing, so it is a button rendered alongside the NavLinks.
 export default function OrganizerBottomNav({ onMore }: { onMore: () => void }) {
+  const { pathname } = useLocation()
+  const departmentsActive = departmentPreviewEnabled &&
+    (pathname === departmentsPath || pathname.startsWith(departmentsPath + '/'))
   const itemClass = ({ isActive }: { isActive: boolean }) =>
     cn(
       'flex min-h-[48px] min-w-[44px] flex-1 flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-medium transition-colors motion-reduce:transition-none',
@@ -66,7 +70,8 @@ export default function OrganizerBottomNav({ onMore }: { onMore: () => void }) {
         onClick={onMore}
         aria-label="More menu"
         aria-haspopup="dialog"
-        className="flex min-h-[48px] min-w-[44px] flex-1 flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-medium text-gray-500 transition-colors hover:text-gray-700 motion-reduce:transition-none focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-600"
+        className={cn(itemClass({ isActive: departmentsActive }),
+          'focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-600')}
       >
         <Menu className="h-5 w-5" aria-hidden="true" />
         More
