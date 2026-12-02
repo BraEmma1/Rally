@@ -10,11 +10,12 @@ const { chromium } = require('playwright-core')
 const { launchBrowser } = require('./launch.cjs')
 
 const mode = process.argv[2] || '--test'
-assert.ok(['--test', '--review', '--operations', '--finance', '--procurement', '--logistics', '--analytics', '--unified', '--live-departments', '--live-departments-production', '--disabled', '--production'].includes(mode), 'Unknown preview test mode')
-const ports = { '--test': 5237, '--production': 5238, '--disabled': 5239, '--operations': 5240, '--review': 5241, '--finance': 5242, '--procurement': 5243, '--logistics': 5244, '--analytics': 5245, '--unified': 5246, '--live-departments': 5247, '--live-departments-production': 5248 }
+const ports = { '--test': 5237, '--production': 5238, '--disabled': 5239, '--operations': 5240, '--review': 5241, '--finance': 5242, '--procurement': 5243, '--logistics': 5244, '--analytics': 5245, '--unified': 5246, '--live-departments': 5247, '--live-departments-production': 5248, '--live-tasks': 5249, '--live-tasks-production': 5250 }
 const port = ports[mode]
-const liveDepartmentsFixture = mode.startsWith('--live-departments')
-const production = mode === '--production' || mode === '--live-departments-production'
+assert.ok(port, 'Unknown preview test mode')
+const liveTasksFixture = mode.startsWith('--live-tasks')
+const liveDepartmentsFixture = liveTasksFixture || mode.startsWith('--live-departments')
+const production = mode.endsWith('-production')
 const base = 'http://127.0.0.1:' + port
 const api = 'http://localhost:54321'
 const route = '/organizer/departments'
@@ -39,6 +40,15 @@ const departmentMembers = []
 const departmentEvents = []
 const departmentWrites = []
 let departmentApiUnavailable = false
+let taskApiUnavailable = false
+let taskMutationDenied = false
+const taskDepartment = '42000000-0000-4000-8000-000000000040'
+const otherTask = '42000000-0000-4000-8000-000000000041'
+const taskRows = []
+const taskChecks = []
+const taskActivity = []
+const taskWrites = []
+const taskReads = []
 const liveEvent = (id, name, org = orgAlpha) => ({
   id, name, organization_id: org, description: 'Live API fixture description', location: 'Accra',
   start_date: '2099-03-01', end_date: '2099-03-01', start_time: null, end_time: null, timezone: 'Africa/Accra',
@@ -65,6 +75,7 @@ const env = {
   VITE_SUPABASE_URL: api,
   VITE_SUPABASE_ANON_KEY: 'department-preview-stub',
   VITE_RALLY_LIVE_DEPARTMENTS: liveDepartmentsFixture ? '1' : '0',
+  VITE_RALLY_LIVE_TASKS: liveTasksFixture ? '1' : '0',
   VITE_RALLY_DEPARTMENTS_PREVIEW: mode === '--test' ? '1' : mode === '--production' ? 'operations' : '0',
 }
 const vite = require.resolve('vite/package.json').replace(/package\.json$/, 'bin/vite.js')
@@ -132,6 +143,36 @@ async function fixture(pageContext, seedSession = true) {
     const id = caller(req)
     if (name === 'logout') return intercept.fulfill({ status: 204, headers })
     if (name === 'token') return respond(testSession(url.searchParams.get('grant_type') === 'password' ? uid : uid2))
+    if (liveTasksFixture && method === 'GET' && name.startsWith('organization_task')) {
+      taskReads.push(url)
+      if (taskApiUnavailable) return intercept.fulfill({ status: 404, headers, json: { code: 'PGRST205', message: 'Task schema unavailable' } })
+      const rows = name === 'organization_tasks' ? taskRows : name === 'organization_task_checklist' ? taskChecks : taskActivity
+      return respond(rows.filter((row) => [...url.searchParams].every(([key, value]) =>
+        !value.startsWith('eq.') || String(row[key]) === value.slice(3))))
+    }
+    if (liveTasksFixture && name === 'change_organization_task' && method === 'POST') {
+      const body = req.postDataJSON()
+      const { p_organization_id: org, p_task_id: taskId, p_action: action, p_payload: fields } = body
+      assert.equal(org, orgAlpha)
+      assert.match(taskId, /^[a-f0-9-]{36}$/)
+      assert.equal('actor_id' in fields, false)
+      taskWrites.push(body)
+      await delay(100)
+      if (taskMutationDenied) return intercept.fulfill({ status: 403, headers, json: { code: '42501', message: 'Task access denied' } })
+      if (action === 'create') taskRows.push({ id: taskId, organization_id: org, status: 'To Do' })
+      const task = taskRows.find((row) => row.id === taskId && row.organization_id === org)
+      assert.ok(task)
+      if (action === 'create' || action === 'edit') Object.assign(task, {
+        title: fields.title, description: fields.description, priority: fields.priority, due_date: fields.due,
+        assignee_id: fields.personId, department_id: fields.departmentId, event_id: fields.eventId,
+      })
+      if (action === 'status') task.status = fields.status
+      if (action === 'check-add') taskChecks.push({ id: require('node:crypto').randomUUID(), task_id: taskId, title: fields.text, done: false })
+      if (action === 'check') taskChecks.find((item) => item.id === fields.itemId).done = fields.done
+      taskActivity.unshift({ id: require('node:crypto').randomUUID(), task_id: taskId,
+        message: fields.text || (action === 'create' ? 'Created task' : 'Updated task'), actor_id: id, created_at: '2026-12-02' })
+      return intercept.fulfill({ status: 204, headers })
+    }
     if (liveDepartmentsFixture && method === 'GET' && name.startsWith('organization_department')) {
       if (departmentApiUnavailable) return intercept.fulfill({ status: 404, headers, json: { code: 'PGRST205', message: 'Department schema unavailable' } })
       const rows = name === 'organization_departments' ? departmentRows : name === 'organization_department_members' ? departmentMembers : departmentEvents
@@ -1426,6 +1467,111 @@ async function unifiedInteractions() {
   done('task and real event linkage, mobile destinations, workspace isolation and no synthetic backend writes')
   await context.close()
 }
+async function liveTaskInteractions() {
+  departmentRows.push({ id: taskDepartment, organization_id: orgAlpha, name: 'Venue operations', archived_at: null })
+  taskRows.push({ id: otherTask, organization_id: orgAlpha, title: 'Another staff member’s task', status: 'To Do',
+    assignee_id: liveMember, department_id: '', event_id: '', priority: 'Normal', due_date: '' })
+  taskApiUnavailable = true
+  const { context, page } = await open(1440, 1000, '/organizer/tasks')
+  const link = (name) => main(page).getByRole('link', { name, exact: true })
+  const nav = (name) => page.locator('aside').getByRole('link', { name, exact: true })
+  await main(page).getByText(/Could not load tasks/).waitFor()
+  assert.equal(await main(page).getByLabel('Viewing as').count(), 0)
+  taskApiUnavailable = false
+  await button(page, 'Retry').click()
+  await heading(page, 'Tasks').waitFor()
+  await button(page, 'Board').click()
+  await page.getByLabel('Task board').waitFor()
+  await button(page, 'Create task').click()
+  const create = dialog(page, 'Create task')
+  await create.getByLabel('Task title').fill('Prepare assignment handoff')
+  await create.getByLabel('Description and instructions').fill('Confirm the venue and staffing plan.')
+  await create.getByLabel('Department').selectOption(taskDepartment)
+  await create.getByLabel('Assignee').selectOption(uid)
+  await create.getByLabel('Event').selectOption(departmentEvent)
+  await create.getByLabel('Priority').selectOption('Urgent')
+  await create.getByLabel('Due date').fill('2099-03-01')
+  await button(create, 'Create task').click()
+  await button(create, 'Saving…').waitFor()
+  await heading(page, 'Prepare assignment handoff').waitFor()
+  const taskId = taskWrites[0].p_task_id
+  assert.deepEqual(taskWrites[0].p_payload, {
+    title: 'Prepare assignment handoff', description: 'Confirm the venue and staffing plan.',
+    departmentId: taskDepartment, personId: uid, eventId: departmentEvent, priority: 'Urgent', due: '2099-03-01',
+  })
+  await main(page).getByText('Created task', { exact: true }).waitFor()
+  await button(page, 'Edit task').click()
+  const edit = dialog(page, 'Edit task')
+  assert.equal(await edit.getByLabel('Event').isDisabled(), true)
+  await edit.getByLabel('Priority').selectOption('High')
+  taskMutationDenied = true
+  await button(edit, 'Save task').click()
+  await edit.getByText(/You do not have permission/).waitFor()
+  assert.equal(await edit.getByLabel('Priority').inputValue(), 'High')
+  taskMutationDenied = false
+  await button(edit, 'Save task').click()
+  await edit.waitFor({ state: 'hidden' })
+  assert.equal(taskRows.find((row) => row.id === taskId).priority, 'High')
+  done('backend outage and retry, board, creation, edit, in-flight and permission errors')
+
+  await nav('My Tasks').click()
+  await heading(page, 'My Tasks').waitFor()
+  assert.equal(await link('Another staff member’s task').count(), 0)
+  assert.ok(taskReads.some((url) => url.searchParams.get('assignee_id') === 'eq.' + uid))
+  await link('Prepare assignment handoff').click()
+  await heading(page, 'Prepare assignment handoff').waitFor()
+  await button(page, 'Start task').click()
+  await main(page).getByText('In Progress', { exact: true }).waitFor()
+  assert.equal(await button(page, 'Submit for review').count(), 0)
+  await page.getByLabel('New checklist item').fill('Confirm staffing')
+  await button(page, 'Add item').click()
+  await page.getByRole('checkbox', { name: 'Confirm staffing' }).click()
+  await page.getByRole('checkbox', { name: 'Confirm staffing', checked: true }).waitFor()
+  await page.getByLabel('Progress update').fill('Staffing confirmed')
+  await button(page, 'Post progress update').click()
+  await main(page).getByText('Staffing confirmed', { exact: true }).waitFor()
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await main(page).getByText('Staffing confirmed', { exact: true }).waitFor()
+  assert.equal(await page.getByRole('checkbox', { name: 'Confirm staffing' }).isChecked(), true)
+  await page.goto(base + '/organizer/my-tasks/' + otherTask)
+  await main(page).getByText(/Task unavailable or access denied/).waitFor()
+  await page.goto(base + '/organizer/tasks/' + taskId)
+  await page.getByLabel('Write a comment').fill('Ready for handoff')
+  await button(page, 'Post comment').click()
+  await main(page).getByText('Ready for handoff', { exact: true }).waitFor()
+  await button(page, 'Edit task').click()
+  await edit.getByLabel('Department').selectOption('')
+  await edit.getByLabel('Assignee').selectOption(liveMember)
+  await button(edit, 'Save task').click()
+  await edit.waitFor({ state: 'hidden' })
+  await nav('My Tasks').click()
+  await heading(page, 'My Tasks').waitFor()
+  assert.equal(await link('Prepare assignment handoff').count(), 0)
+  done('auth identity isolation, status, persistent checklist, progress, comments and reassignment')
+
+  await page.getByRole('button', { name: /Switch workspace.*Review Workspace Alpha/ }).first().click()
+  await page.getByText('Review Workspace Beta', { exact: true }).first().click()
+  await heading(page, 'My Tasks').waitFor()
+  assert.ok(taskReads.some((url) => url.searchParams.get('organization_id') === 'eq.' + orgBeta))
+  assert.equal(await link('Prepare assignment handoff').count(), 0)
+  if (!production) {
+    const previous = taskReads.length
+    await page.goto(base + '/organizer/sample-tasks')
+    await heading(page, 'Tasks').waitFor()
+    await main(page).getByLabel('Viewing as').waitFor()
+    assert.equal(taskReads.length, previous)
+  } else {
+    for (const file of fs.readdirSync('dist/assets').filter((name) => name.endsWith('.js'))) {
+      assert.doesNotMatch(fs.readFileSync(path.join('dist/assets', file), 'utf8'),
+        /sample-department-organization|sample-task-|Accra Events Collective|Regional Founders Forum|\/organizer\/sample-departments/)
+    }
+  }
+  assert.deepEqual(writes, [])
+  assert.deepEqual(errors, [])
+  done('workspace isolation and no synthetic backend traffic')
+  await context.close()
+}
+
 async function liveDepartmentInteractions() {
   const { context, page } = await open(1440, 1000)
   const name = 'Venue service desk'
@@ -1617,6 +1763,8 @@ async function mainTest() {
     if (mode === '--production') verifyProductionAssets()
     done(mode + ' excludes the direct route and desktop and mobile links')
     await context.close()
+  } else if (liveTasksFixture) {
+    await liveTaskInteractions()
   } else if (liveDepartmentsFixture) {
     await liveDepartmentInteractions()
   } else if (mode === '--unified' || mode === '--disabled') {

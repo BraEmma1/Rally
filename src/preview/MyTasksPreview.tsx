@@ -2,17 +2,17 @@ import { useParams } from 'react-router-dom'
 import { PreviewLink as Link } from './previewRouting'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { overdue, upcoming } from './operationsModel'
-import { Empty, linkStyle, Metrics, paths, personName, Section, TaskRows, type PreviewProps } from './operationsUI'
-import { TaskDetail } from './TasksPreview'
+import { Empty, linkStyle, Metrics, paths, personName, Section, TaskRows } from './operationsUI'
+import { TaskDetail, type TaskViewProps } from './TasksPreview'
 
-export default function MyTasksPreview(props: PreviewProps) {
+export default function MyTasksPreview(props: TaskViewProps) {
   const { data } = props
   const { personalTaskId } = useParams()
   const tasks = data.tasks.filter((task) => task.personId === data.personId)
   if (personalTaskId) {
     const task = tasks.find((item) => item.id === personalTaskId)
     return task ? <TaskDetail key={data.personId + task.id} task={task} personal {...props} /> :
-      <Empty>This task is assigned to another staff member. <Link className={linkStyle} to={paths.mine}>Return to My Tasks</Link></Empty>
+      <Empty>{props.live ? 'Task unavailable or access denied.' : 'This task is assigned to another staff member.'} <Link className={linkStyle} to={paths.mine}>Return to My Tasks</Link></Empty>
   }
 
   const active = tasks.filter((task) => !['In Review', 'Completed', 'Changes Requested'].includes(task.status))

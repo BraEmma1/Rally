@@ -3,6 +3,7 @@ import { PreviewLink as Link } from './previewRouting'
 import { Badge } from '@/components/ui/Badge'
 import { departmentsPath } from '@/lib/departmentPreview'
 import { overdue, type Task, type TaskAction, type Workspace } from './operationsModel'
+import type { TaskWorkspace } from '@/lib/tasks'
 
 export interface PreviewProps {
   data: Workspace
@@ -30,9 +31,9 @@ export const rowStyle = 'flex flex-wrap items-center justify-between gap-x-4 gap
 export const toggleStyle = (active: boolean) => 'inline-flex items-center rounded-md px-3 py-2 text-sm font-medium ' +
   (active ? 'bg-primary-50 text-primary-700' : 'text-gray-600 hover:bg-gray-100')
 
-export const personName = (data: Workspace, id?: string) => data.people.find((person) => person.id === id)?.name ?? 'Unassigned'
-export const eventName = (data: Workspace, id: string) => data.events.find((event) => event.id === id)?.name ?? 'No event'
-export const departmentName = (data: Workspace, id: string) => data.departments.find((department) => department.id === id)?.name ?? 'No department'
+export const personName = (data: TaskWorkspace, id?: string) => data.people.find((person) => person.id === id)?.name ?? (id ? 'Staff member unavailable' : 'Unassigned')
+export const eventName = (data: TaskWorkspace, id: string) => data.events.find((event) => event.id === id)?.name ?? (id ? 'Event unavailable' : 'No event')
+export const departmentName = (data: TaskWorkspace, id: string) => data.departments.find((department) => department.id === id)?.name ?? (id ? 'Department unavailable' : 'No department')
 export const dateLabel = (date: string) => date
   ? new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(date))
   : 'No deadline'
@@ -60,7 +61,7 @@ export function TaskStatus({ status }: Pick<Task, 'status'>) {
     status === 'To Do' ? 'default' : 'primary'}>{status}</Badge>
 }
 
-export function TaskRows({ tasks, data, empty = 'No tasks to show.', personal = false }: { tasks: Task[]; data: Workspace; empty?: string; personal?: boolean }) {
+export function TaskRows({ tasks, data, empty = 'No tasks to show.', personal = false }: { tasks: Task[]; data: TaskWorkspace; empty?: string; personal?: boolean }) {
   if (!tasks.length) return <Empty>{empty}</Empty>
   return <ul className="divide-y divide-gray-100">
     {tasks.map((task) => <li key={task.id} className={rowStyle}>

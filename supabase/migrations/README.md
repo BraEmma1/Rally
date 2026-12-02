@@ -22,6 +22,34 @@ collapse whitespace). "Identical" below means the normalised SQL hashes match.
    reusable login, never writes an account past its approval state, and never
    disables a trigger.
 
+## B03 task management
+
+`20261202000100_task_management.sql` follows B01 department management.
+The migration adds organization tasks, checklist items, and an immutable
+activity log that includes comments and progress updates. The client reads
+through RLS and writes through `change_organization_task`. New task writes
+take their actor from the authenticated session.
+
+- Owners and admins manage tasks for their organization. Event managers manage
+  tasks for events they can manage. The event selected on creation fixes the
+  audience for the task and its history.
+- Active members can start, comment on, and update their assigned tasks. An
+  event-linked task also requires existing event access. Department membership
+  and leadership grant no task visibility. Direct assignment requires active
+  organization membership. Combining department and staff also requires
+  membership in that department.
+- Removing a member from a department or organization clears the affected
+  individual assignment and records the change. Archived departments retain
+  existing links and reject new assignments. Archived events preserve task
+  history and make their tasks read-only. Restoring an event restores ordinary
+  task operations for authorized members.
+- B03 allows starting a To Do task and lets managers move In Progress back
+  to To Do. Submission, review, and approval remain reserved for B04.
+
+Keep `VITE_RALLY_LIVE_TASKS=0` until the migration is applied and verified in
+the intended environment. The loopback sample task and approval scenarios have
+their own routes when the flag is enabled.
+
 ## Why the numbering diverged
 
 The early history was renumbered in the repository into a tidy ladder

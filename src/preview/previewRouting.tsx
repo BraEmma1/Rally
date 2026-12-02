@@ -1,16 +1,20 @@
 import { Link, useMatch, useNavigate, type LinkProps } from 'react-router-dom'
-import { demoPath, departmentsPath, liveDepartmentsEnabled, sampleDepartmentsPath } from '@/lib/departmentPreview'
+import { demoPath, departmentsPath, liveDepartmentsEnabled, liveTasksEnabled, sampleDepartmentsPath } from '@/lib/departmentPreview'
 import { useDepartmentPreview } from './departments/DepartmentScope'
 
 export function useIsolatedDemo() {
   return !!useMatch(demoPath + '/*')
 }
 
-export function usePreviewPath() {
+function useSamplePreviewPath() {
   const isolated = useIsolatedDemo()
   const context = useDepartmentPreview()
+  const liveTaskRoute = useMatch('/organizer/tasks/*')
+  const liveMineRoute = useMatch('/organizer/my-tasks/*')
   return (to: string) => {
     if (isolated) return demoPath + to.slice('/organizer'.length)
+    if (liveTasksEnabled && (liveTaskRoute || liveMineRoute)) return to
+    if (liveTasksEnabled && context?.unified) to = to.replace(/^\/organizer\/(tasks|my-tasks)(?=\/|$)/, '/organizer/sample-$1')
     if (liveDepartmentsEnabled && (to === departmentsPath || to.startsWith(departmentsPath + '/'))) {
       return sampleDepartmentsPath + to.slice(departmentsPath.length)
     }
@@ -29,6 +33,9 @@ export function usePreviewPath() {
     return to
   }
 }
+
+const livePath = (to: string) => to
+export const usePreviewPath = import.meta.env.DEV ? useSamplePreviewPath : () => livePath
 
 // Only links originating in the sample views go through the sample route adapter.
 export function PreviewLink({ to, ...props }: Omit<LinkProps, 'to'> & { to: string }) {

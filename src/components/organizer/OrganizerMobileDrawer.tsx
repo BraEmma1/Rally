@@ -19,9 +19,9 @@ import { useOrganizer } from '@/context/OrganizerContext'
 import { Avatar } from '@/components/ui/Avatar'
 import { WorkspaceOptions, useWorkspaceSwitcher } from '@/components/workspace/WorkspaceSwitcher'
 import { cn } from '@/lib/utils'
-import { departmentPreviewEnabled, departmentsPath, liveDepartmentsEnabled, unifiedOrganizerEnabled } from '@/lib/departmentPreview'
+import { departmentPreviewEnabled, departmentsPath, liveDepartmentsEnabled, liveTasksEnabled, unifiedOrganizerEnabled } from '@/lib/departmentPreview'
 
-import { operationsNav } from '@/lib/operationsNav'
+import { operationsNav, taskNavItems } from '@/lib/operationsNav'
 
 interface DrawerItem {
   to: string
@@ -86,6 +86,7 @@ export default function OrganizerMobileDrawer({
     { to: '/organizer/settings', label: 'Organization Settings', icon: Building2 },
     { to: '/organizer/team', label: 'Team', icon: Users },
     ...((departmentPreviewEnabled || liveDepartmentsEnabled) ? [{ to: departmentsPath, label: 'Departments', icon: Layers3 }] : []),
+    ...(liveTasksEnabled ? taskNavItems : []),
     { to: '/organizer/invitations', label: 'Invitations', icon: Mail },
   ]
 
