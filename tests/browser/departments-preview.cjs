@@ -49,6 +49,7 @@ const taskChecks = []
 const taskActivity = []
 const taskWrites = []
 const taskReads = []
+const taskEventStaff = new Map()
 const liveEvent = (id, name, org = orgAlpha) => ({
   id, name, organization_id: org, description: 'Live API fixture description', location: 'Accra',
   start_date: '2099-03-01', end_date: '2099-03-01', start_time: null, end_time: null, timezone: 'Africa/Accra',
@@ -150,6 +151,23 @@ async function fixture(pageContext, seedSession = true) {
       return respond(rows.filter((row) => [...url.searchParams].every(([key, value]) =>
         !value.startsWith('eq.') || String(row[key]) === value.slice(3))))
     }
+    const activeTaskEvent = (org, event) =>
+      !event || liveEvents.some((row) => row.organization_id === org && row.id === event && !row.archived_at)
+    const activeTaskDepartment = (org, department) =>
+      !department || departmentRows.some((row) => row.organization_id === org && row.id === department && !row.archived_at)
+    const taskDepartmentMember = (department, person) =>
+      !department || departmentMembers.some((row) => row.department_id === department && row.user_id === person)
+    const eligibleTaskStaff = (org, department, event) => {
+      if (org !== orgAlpha) return []
+      if (!activeTaskEvent(org, event) || !activeTaskDepartment(org, department)) return []
+      return [uid, liveMember].filter((person) =>
+        taskDepartmentMember(department, person) &&
+        (!event || person === uid || taskEventStaff.get(event)?.includes(person)))
+    }
+    if (liveTasksFixture && name === 'task_eligible_assignees' && method === 'POST') {
+      const { p_organization_id: org, p_department_id: department, p_event_id: event } = req.postDataJSON()
+      return respond(eligibleTaskStaff(org, department, event).map((user_id) => ({ user_id })))
+    }
     if (liveTasksFixture && name === 'change_organization_task' && method === 'POST') {
       const body = req.postDataJSON()
       const { p_organization_id: org, p_task_id: taskId, p_action: action, p_payload: fields } = body
@@ -159,6 +177,24 @@ async function fixture(pageContext, seedSession = true) {
       taskWrites.push(body)
       await delay(100)
       if (taskMutationDenied) return intercept.fulfill({ status: 403, headers, json: { code: '42501', message: 'Task access denied' } })
+      const existing = taskRows.find((row) => row.id === taskId)
+      const save = action === 'create' || action === 'edit'
+      const personChanged = !!fields.personId && fields.personId !== existing?.assignee_id
+      const departmentChanged = fields.departmentId !== existing?.department_id
+      if (action === 'edit' && fields.eventId !== existing?.event_id) {
+        return intercept.fulfill({ status: 400, headers, json: { code: '23514', message: 'The event is fixed when a task is created.' } })
+      }
+      if (save && !activeTaskEvent(org, fields.eventId)) {
+        return intercept.fulfill({ status: 400, headers, json: { code: '23514', message: 'Choose an active event in this organization.' } })
+      }
+      if (save && fields.departmentId && (departmentChanged || personChanged) && (
+        !activeTaskDepartment(org, fields.departmentId) || (fields.personId && !taskDepartmentMember(fields.departmentId, fields.personId))
+      )) {
+        return intercept.fulfill({ status: 400, headers, json: { code: '23514', message: 'Choose a staff member in the selected department.' } })
+      }
+      if (save && personChanged && !eligibleTaskStaff(org, '', fields.eventId).includes(fields.personId)) {
+        return intercept.fulfill({ status: 400, headers, json: { code: '23514', message: 'Choose active staff with access to this task’s workspace and event.' } })
+      }
       if (action === 'create') taskRows.push({ id: taskId, organization_id: org, status: 'To Do' })
       const task = taskRows.find((row) => row.id === taskId && row.organization_id === org)
       assert.ok(task)
@@ -1469,6 +1505,8 @@ async function unifiedInteractions() {
 }
 async function liveTaskInteractions() {
   departmentRows.push({ id: taskDepartment, organization_id: orgAlpha, name: 'Venue operations', archived_at: null })
+  departmentMembers.push({ department_id: taskDepartment, organization_id: orgAlpha, user_id: uid })
+  taskEventStaff.set(departmentEvent, [liveMember])
   taskRows.push({ id: otherTask, organization_id: orgAlpha, title: 'Another staff member’s task', status: 'To Do',
     assignee_id: liveMember, department_id: '', event_id: '', priority: 'Normal', due_date: '' })
   taskApiUnavailable = true
@@ -1486,16 +1524,33 @@ async function liveTaskInteractions() {
   const create = dialog(page, 'Create task')
   await create.getByLabel('Task title').fill('Prepare assignment handoff')
   await create.getByLabel('Description and instructions').fill('Confirm the venue and staffing plan.')
+  const assignee = create.getByLabel('Assignee')
+  const event = create.getByLabel('Event')
+  await assignee.locator('option[value="' + liveMember + '"]').waitFor({ state: 'attached' })
+  await assignee.selectOption(liveMember)
+  await event.selectOption(individualEvent)
+  await create.getByText('Choose an eligible staff member or clear the individual assignment.').waitFor()
+  assert.equal(await button(create, 'Create task').isDisabled(), true)
+  assert.equal(taskWrites.length, 0)
+  await event.selectOption(departmentEvent)
+  await assignee.locator('option[value="' + uid + '"]').waitFor({ state: 'attached' })
   await create.getByLabel('Department').selectOption(taskDepartment)
-  await create.getByLabel('Assignee').selectOption(uid)
-  await create.getByLabel('Event').selectOption(departmentEvent)
+  await create.getByText('Choose an eligible staff member or clear the individual assignment.').waitFor()
+  assert.equal(await button(create, 'Create task').isDisabled(), true)
+  await assignee.selectOption(uid)
+  assert.equal(await assignee.locator('option[value="' + liveMember + '"]').count(), 0)
   await create.getByLabel('Priority').selectOption('Urgent')
   await create.getByLabel('Due date').fill('2099-03-01')
+  const member = departmentMembers.pop()
+  await button(create, 'Create task').click()
+  await create.getByText('Choose a staff member in the selected department.').waitFor()
+  assert.equal(taskRows.length, 1)
+  departmentMembers.push(member)
   await button(create, 'Create task').click()
   await button(create, 'Saving…').waitFor()
   await heading(page, 'Prepare assignment handoff').waitFor()
-  const taskId = taskWrites[0].p_task_id
-  assert.deepEqual(taskWrites[0].p_payload, {
+  const taskId = taskWrites[1].p_task_id
+  assert.deepEqual(taskWrites[1].p_payload, {
     title: 'Prepare assignment handoff', description: 'Confirm the venue and staffing plan.',
     departmentId: taskDepartment, personId: uid, eventId: departmentEvent, priority: 'Urgent', due: '2099-03-01',
   })
@@ -1512,7 +1567,7 @@ async function liveTaskInteractions() {
   await button(edit, 'Save task').click()
   await edit.waitFor({ state: 'hidden' })
   assert.equal(taskRows.find((row) => row.id === taskId).priority, 'High')
-  done('backend outage and retry, board, creation, edit, in-flight and permission errors')
+  done('eligible department and event staff, stale assignment rejection, and task mutation feedback')
 
   await nav('My Tasks').click()
   await heading(page, 'My Tasks').waitFor()

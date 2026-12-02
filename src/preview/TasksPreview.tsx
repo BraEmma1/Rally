@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useParams } from 'react-router-dom'
 import { PreviewLink as Link, usePreviewNavigate } from './previewRouting'
 import { Button } from '@/components/ui/Button'
@@ -22,6 +22,7 @@ export interface TaskViewProps {
     canManage: (task: Task) => boolean
     canProgress: (task: Task) => boolean
     requiresEvent: boolean
+    loadEligibleAssignees: (organizationId: string, departmentId: string, eventId: string) => Promise<string[]>
   }
 }
 
@@ -101,14 +102,47 @@ function TaskEditor({ task, data, operate, live, onClose }: TaskViewProps & { ta
   const [error, setError] = useState('')
   const [attempted, setAttempted] = useState(false)
   const [createId] = useState(() => crypto.randomUUID())
+  const [departmentId, setDepartmentId] = useState(task?.departmentId ?? '')
+  const [eventId, setEventId] = useState(task?.eventId ?? '')
+  const [personId, setPersonId] = useState(task?.personId ?? '')
+  const [retry, setRetry] = useState(0)
+  const [loaded, setLoaded] = useState<{ key: string; ids: string[]; failed?: boolean }>()
+  const eligibilityKey = JSON.stringify([departmentId, eventId, retry])
+  const loadEligible = live?.loadEligibleAssignees
+  const requiresEvent = live?.requiresEvent ?? false
+  const assignmentLocked = task?.status === 'In Review'
+  const departmentAllowed = (department: TaskWorkspace['departments'][number], selectedEvent: string) =>
+    !requiresEvent || department.events.some((entry) => entry.eventId === selectedEvent)
+  const eligible = loaded?.key === eligibilityKey ? loaded : undefined
+  const canLoadStaff = !!live && !assignmentLocked && (!requiresEvent || !!eventId)
+  const historicalPerson = !!task?.personId && departmentId === task.departmentId && eventId === task.eventId
+  const invalidPerson = !!live && !!personId && personId !== (historicalPerson ? task?.personId : undefined) &&
+    !eligible?.ids.includes(personId)
+
+  useEffect(() => {
+    if (!canLoadStaff || !loadEligible) return
+    let current = true
+    loadEligible(data.organizationId, departmentId, eventId).then(
+      (ids) => { if (current) setLoaded({ key: eligibilityKey, ids }) },
+      () => { if (current) setLoaded({ key: eligibilityKey, ids: [], failed: true }) },
+    )
+    return () => { current = false }
+  }, [canLoadStaff, loadEligible, data.organizationId, departmentId, eventId, eligibilityKey])
+
+  const people = live ? data.people.filter((person) => eligible?.ids.includes(person.id) ||
+    (historicalPerson && person.id === task?.personId)) : data.people
+  const departments = data.departments.filter((department) =>
+    department.id === task?.departmentId || (department.status === 'active' && departmentAllowed(department, eventId)))
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (invalidPerson || (requiresEvent && !eventId)) return
     const fields = new FormData(event.currentTarget)
     const value = (name: string) => String(fields.get(name) ?? '').trim()
     const values: TaskFields = {
-      title: value('title'), description: value('description'), departmentId: value('department'),
-      personId: task?.status === 'In Review' ? task.personId : value('assignee'),
-      eventId: live && task ? task.eventId : value('event'), priority: value('priority') as TaskFields['priority'], due: value('due'),
+      title: value('title'), description: value('description'), departmentId: live ? departmentId : value('department'),
+      personId: live ? personId : assignmentLocked ? task.personId : value('assignee'),
+      eventId: live ? eventId : value('event'), priority: value('priority') as TaskFields['priority'], due: value('due'),
     }
     if (!values.title || (!live && !values.description)) {
       setError('Enter a title and instructions.')
@@ -131,15 +165,41 @@ function TaskEditor({ task, data, operate, live, onClose }: TaskViewProps & { ta
       <div><Label htmlFor="task-description">Description and instructions</Label>
         <Textarea id="task-description" name="description" required={!live} rows={4} defaultValue={task?.description} /></div>
       <div className="grid gap-3 sm:grid-cols-2">
-        <div><Label htmlFor="task-department">Department</Label><Select id="task-department" name="department" defaultValue={task?.departmentId ?? ''}>
+        <div><Label htmlFor="task-department">Department</Label><Select id="task-department" name="department"
+          defaultValue={live ? undefined : task?.departmentId ?? ''} value={live ? departmentId : undefined}
+          disabled={!!live && (assignmentLocked || (requiresEvent && !eventId))} onChange={(event) => setDepartmentId(event.target.value)}>
           <option value="">No department</option>{task?.departmentId && !data.departments.some((item) => item.id === task.departmentId) &&
-            <option value={task.departmentId}>Department unavailable</option>}{data.departments.filter((item) => item.status === 'active' || item.id === task?.departmentId)
+            <option value={task.departmentId}>Department unavailable</option>}{departments
             .map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
         </Select></div>
-        <div><Label htmlFor="task-assignee">Assignee</Label><Select id="task-assignee" name="assignee" defaultValue={task?.personId ?? ''} disabled={task?.status === 'In Review'}>
-          <option value="">No individual assignee</option>{data.people.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </Select></div>
-        <div><Label htmlFor="task-event">Event</Label><Select id="task-event" name="event" defaultValue={task?.eventId ?? ''} disabled={!!live && !!task} required={live?.requiresEvent}>
+        <div><Label htmlFor="task-assignee">Assignee</Label><Select id="task-assignee" name="assignee"
+          defaultValue={live ? undefined : task?.personId ?? ''} value={live ? personId : undefined}
+          disabled={assignmentLocked || (!!live && requiresEvent && !eventId)} onChange={(event) => setPersonId(event.target.value)}>
+          <option value="">No individual assignee</option>
+          {live && personId && !people.some((item) => item.id === personId) &&
+            <option value={personId}>{personName(data, personId)}</option>}
+          {people.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </Select>
+        {canLoadStaff && !eligible && <p role="status" className="mt-1 text-sm text-gray-600">Loading eligible staff…</p>}
+        {canLoadStaff && eligible?.failed && <div className="mt-1 text-sm">
+          <p role="alert">Could not load eligible staff.</p>
+          <Button size="sm" variant="secondary" type="button" onClick={() => setRetry((value) => value + 1)}>Retry staff list</Button>
+        </div>}
+        {invalidPerson && eligible && !eligible.failed && <p role="alert" className="mt-1 text-sm text-error-700">
+          Choose an eligible staff member or clear the individual assignment.
+        </p>}
+        {requiresEvent && departmentId && canLoadStaff && eligible && !eligible.failed && <p className="mt-1 text-sm text-gray-600">
+          You can select yourself if eligible. An owner or admin can select other department members.
+        </p>}
+        </div>
+        <div><Label htmlFor="task-event">Event</Label><Select id="task-event" name="event"
+          defaultValue={live ? undefined : task?.eventId ?? ''} value={live ? eventId : undefined}
+          disabled={!!live && !!task} required={requiresEvent} onChange={(event) => {
+            const next = event.target.value
+            setEventId(next)
+            const selected = departments.find((department) => department.id === departmentId)
+            if (selected && !departmentAllowed(selected, next)) setDepartmentId('')
+          }}>
           <option value="">{live?.requiresEvent ? 'Select an event' : 'No event'}</option>{data.events.filter((item) => !live || item.status !== 'Archived')
             .map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
         </Select></div>
@@ -149,7 +209,7 @@ function TaskEditor({ task, data, operate, live, onClose }: TaskViewProps & { ta
         <div><Label htmlFor="task-due">Due date</Label><Input id="task-due" name="due" type="date" defaultValue={task?.due} /></div>
       </div>
       {(error || (attempted && live?.error)) && <p role="alert" className="text-sm text-error-700">{error || live?.error}</p>}
-      <Button type="submit" disabled={live?.pending}>{live?.pending ? 'Saving…' : task ? 'Save task' : 'Create task'}</Button>
+      <Button type="submit" disabled={live?.pending || invalidPerson || (requiresEvent && !eventId)}>{live?.pending ? 'Saving…' : task ? 'Save task' : 'Create task'}</Button>
     </form>
   </PreviewSheet>
 }

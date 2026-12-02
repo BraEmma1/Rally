@@ -52,6 +52,12 @@ No Supabase project is contacted and nothing is written anywhere but memory.
 
 ## Partnership invitation transaction regression
 
+The B03 suite, `node tests/sql/task-management-concurrency.pg.mjs`, uses the
+same pinned native dependencies and starts its own disposable loopback server.
+It checks blocked task writes during role demotion, membership removal, account
+suspension, event access revocation, and reassignment. It also exercises
+department removal and task editing in both orders.
+
 `partnership-invitation-concurrency.pg.mjs` starts its own disposable PostgreSQL
 17 server on loopback. It does not accept a database URL. The test replays all
 migrations with local Supabase stubs, then uses two independent transaction

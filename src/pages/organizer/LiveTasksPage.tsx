@@ -5,7 +5,7 @@ import { LoadingState } from '@/components/ui/States'
 import { useAuth } from '@/context/AuthContext'
 import { useOrganizer } from '@/context/OrganizerContext'
 import { canManageDepartments } from '@/lib/departments'
-import { canCreateTask, canManageTask, loadTasks, writeTask, type TaskWorkspace } from '@/lib/tasks'
+import { canCreateTask, canManageTask, loadEligibleTaskAssignees, loadTasks, writeTask, type TaskWorkspace } from '@/lib/tasks'
 import type { OrgRole } from '@/lib/supabase'
 import MyTasksPreview from '@/preview/MyTasksPreview'
 import TasksPreview from '@/preview/TasksPreview'
@@ -79,6 +79,7 @@ function LiveTaskWorkspace({ organizationId, personId, role, personal, detailId 
     {pending && <p role="status" className="mb-4 text-sm text-gray-600">Saving task changes…</p>}
     <Page data={data} operate={operate} live={{
       pending, error: mutationError, canCreate: canCreateTask(data, role), requiresEvent: !canManageDepartments(role),
+      loadEligibleAssignees: loadEligibleTaskAssignees,
       canManage: (task) => canManageTask(data, role, task),
       canProgress: (task) => canManageTask(data, role, task) || (!task.eventId && task.personId === personId),
     }} />

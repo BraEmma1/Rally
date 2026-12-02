@@ -38,6 +38,9 @@ take their actor from the authenticated session.
   and leadership grant no task visibility. Direct assignment requires active
   organization membership. Combining department and staff also requires
   membership in that department.
+- Assignment pickers use an active staff projection scoped to the chosen event
+  and department. Owners and admins may see eligible department members. Event
+  managers may check their own department eligibility through the picker.
 - Removing a member from a department or organization clears the affected
   individual assignment and records the change. Archived departments retain
   existing links and reject new assignments. Archived events preserve task

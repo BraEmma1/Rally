@@ -100,6 +100,16 @@ export function canManageTask(data: TaskWorkspace, role: OrgRole, task: Task) {
     : canManageDepartments(role)
 }
 
+export async function loadEligibleTaskAssignees(organizationId: string, departmentId: string, eventId: string) {
+  if (!uuid.test(organizationId) || [departmentId, eventId].some((id) => id && !uuid.test(id))) {
+    throw new Error('This task assignment is unavailable.')
+  }
+  const rows = await readRows<{ user_id: string }>((from, to) => supabase.rpc('task_eligible_assignees', {
+    p_organization_id: organizationId, p_department_id: departmentId || null, p_event_id: eventId || null,
+  }).range(from, to))
+  return rows.map((row) => row.user_id)
+}
+
 export async function writeTask(organizationId: string, action: TaskAction, create: boolean) {
   if (action.type === 'person' || action.type === 'invite' || action.type === 'submit' || action.type === 'review') {
     throw new Error('This task operation is unavailable.')
