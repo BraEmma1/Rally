@@ -10,8 +10,8 @@ const { chromium } = require('playwright-core')
 const { launchBrowser } = require('./launch.cjs')
 
 const mode = process.argv[2] || '--test'
-assert.ok(['--test', '--review', '--operations', '--finance', '--procurement', '--logistics', '--disabled', '--production'].includes(mode), 'Unknown preview test mode')
-const ports = { '--test': 5237, '--production': 5238, '--disabled': 5239, '--operations': 5240, '--review': 5241, '--finance': 5242, '--procurement': 5243, '--logistics': 5244 }
+assert.ok(['--test', '--review', '--operations', '--finance', '--procurement', '--logistics', '--analytics', '--disabled', '--production'].includes(mode), 'Unknown preview test mode')
+const ports = { '--test': 5237, '--production': 5238, '--disabled': 5239, '--operations': 5240, '--review': 5241, '--finance': 5242, '--procurement': 5243, '--logistics': 5244, '--analytics': 5245 }
 const port = ports[mode]
 const base = 'http://127.0.0.1:' + port
 const api = 'http://localhost:54321'
@@ -1057,13 +1057,176 @@ async function logisticsInteractions() {
   done('event Logistics, linked Procurement delivery, unchanged finances, mobile layout and shared reset')
   await context.close()
 }
+async function analyticsInteractions() {
+  const { page, context } = await open(1440, 1000, '/organizer')
+  await main(page).getByRole('link', { name: 'Open Demo Mode', exact: true }).click()
+  const workspace = (name) => page.getByRole('navigation', { name: 'Demo workspace' }).getByRole('link', { name, exact: true })
+  const section = (name) => page.getByRole('navigation', { name: 'Analytics sections' }).getByRole('link', { name, exact: true })
+  const analyticsNav = () => workspace('Analytics & Reports').click()
+  const link = (name) => main(page).getByRole('link', { name, exact: true })
+  const metric = async (label) => {
+    const text = await main(page).getByRole('term').filter({ hasText: label }).locator('..').getByRole('definition').textContent()
+    return Number(text.replace(/[^\d.-]/g, ''))
+  }
+  const summit = 'sample-event-forum'
+  const market = 'sample-event-market'
+  const summitName = 'Ghana Business and Innovation Summit'
+  const marketName = 'City Makers Market'
+  const eventFilter = () => page.getByLabel('Analytics event')
+  const table = (name) => page.getByRole('table', { name, exact: true })
+
+  await analyticsNav()
+  await heading(page, 'Executive Overview').waitFor()
+  assert.equal(await metric('Total events'), 3)
+  assert.equal(await metric('Total revenue'), 84500)
+  assert.equal(await metric('Total expenditure'), 50400)
+  const allRegistrations = await metric('Total registrations')
+  assert.ok(allRegistrations > 0)
+  await main(page).getByText('Simulated history.', { exact: true }).waitFor()
+  await page.getByRole('img', { name: 'Simulated registrations and attendance by registration cohort' }).waitFor()
+  await eventFilter().selectOption(summit)
+  assert.equal(await metric('Total events'), 1)
+  assert.ok(await metric('Total registrations') < allRegistrations)
+  await page.getByLabel('From date').fill('2099-01-01')
+  await page.getByLabel('To date').fill('2098-01-01')
+  await main(page).getByRole('alert').getByText('Choose a To date on or after the From date.').waitFor()
+  await page.getByLabel('To date').fill('2099-12-31')
+  assert.equal(await metric('Total registrations'), 0)
+  assert.equal(await metric('Total events'), 0)
+  await section('Attendee Analytics').click()
+  assert.equal(await eventFilter().inputValue(), summit)
+  assert.equal(await page.getByLabel('From date').inputValue(), '2099-01-01')
+  await main(page).getByText('No registration cohorts match the selected dates.', { exact: true }).waitFor()
+  await button(page, 'Clear filters').click()
+  await table('Age groups').waitFor()
+  const countries = table('Attendee country')
+  const countryCounts = async () => (await countries.locator('tbody td:nth-child(2)').allTextContents())
+    .reduce((total, value) => total + Number(value.replace(/[^0-9]/g, '')), 0)
+  await countries.getByRole('rowheader', { name: 'Ghana', exact: true }).waitFor()
+  assert.equal(await countryCounts(), allRegistrations)
+  await eventFilter().selectOption(summit)
+  assert.ok(await countryCounts() < allRegistrations)
+  await button(page, 'Clear filters').click()
+  await table('Registration sources').waitFor()
+  await section('Event Analytics').click()
+  assert.equal(await table('Event performance comparison').getByRole('row').count(), 4)
+  done('executive and attendee trends, event comparison, live filters, invalid ranges and empty states')
+
+  await section('Financial Analytics').click()
+  const actual = await metric('Actual expenditure')
+  const commitments = await metric('Outstanding commitments')
+  const vendorPayments = await metric('Outstanding vendor payments')
+  await page.getByLabel('From date').fill('2099-01-01')
+  assert.equal(await metric('Actual expenditure'), 0)
+  assert.equal(await metric('Outstanding commitments'), commitments)
+  await button(page, 'Clear filters').click()
+  await link('Outstanding vendor payments').click()
+  await link('PO-001 · Transport modular vendor stalls').click()
+  await button(page, 'Record vendor payment').click()
+  const payment = dialog(page, 'Record vendor payment')
+  await payment.getByLabel('Payment amount (GHS)').fill('1250.50')
+  await payment.getByRole('button', { name: 'Record vendor payment' }).click()
+  await analyticsNav()
+  await section('Financial Analytics').click()
+  assert.equal(await metric('Actual expenditure'), actual + 1250.5)
+  assert.equal(await metric('Outstanding commitments'), commitments - 1250.5)
+  assert.equal(await metric('Outstanding vendor payments'), vendorPayments - 1250.5)
+  done('Procurement payments refresh financial analytics and period filters preserve current commitments')
+
+  await section('Partnership Analytics').click()
+  const sponsorRevenue = await metric('Sponsorship received')
+  assert.ok(await metric('Active sponsors') > 0)
+  await table('Sponsorship package performance').waitFor()
+  await workspace('Finance').click()
+  await page.getByRole('navigation', { name: 'Finance sections' }).getByRole('link', { name: 'Revenue Management' }).click()
+  await table('Revenue records').getByRole('row').filter({ hasText: 'Showcase supporting sponsor' }).getByRole('button', { name: 'Record receipt' }).click()
+  await dialog(page, 'Record receipt').getByRole('button', { name: 'Confirm receipt' }).click()
+  await analyticsNav()
+  await section('Partnership Analytics').click()
+  assert.equal(await metric('Sponsorship received'), sponsorRevenue + 30000)
+  await table('Sponsorship package performance').getByRole('row').filter({ hasText: 'Supporting partner' }).getByText(/30,000\.00/).waitFor()
+  done('Finance receipt updates sponsorship totals and linked package performance')
+
+  await section('Operational Analytics').click()
+  const pending = await metric('Pending approvals')
+  const completion = await metric('Task completion rate')
+  await link('Pending approvals').click()
+  await link('Publish the venue run of show').click()
+  await button(page, 'Approve').click()
+  await analyticsNav()
+  await section('Operational Analytics').click()
+  assert.equal(await metric('Pending approvals'), pending - 1)
+  assert.ok(await metric('Task completion rate') > completion)
+  await table('Staff workload').waitFor()
+  const readiness = page.getByRole('progressbar', { name: summitName + ' readiness' })
+  const readinessBefore = Number(await readiness.getAttribute('value'))
+  await workspace('Logistics').click()
+  await page.getByRole('navigation', { name: 'Logistics sections' }).getByRole('link', { name: 'Resource Allocation' }).click()
+  await page.getByRole('checkbox', { name: 'Staged Stackable conference chairs' }).check()
+  await analyticsNav()
+  await section('Operational Analytics').click()
+  assert.ok(Number(await readiness.getAttribute('value')) > readinessBefore)
+  await table('Resource utilization').waitFor()
+  done('shared Tasks, Approvals, Team and Logistics refresh operational analytics')
+
+  await workspace('Events').click()
+  await link(marketName).click()
+  await button(page, 'Analytics').click()
+  await table('Event performance comparison').waitFor()
+  assert.equal(await table('Event performance comparison').getByRole('row').count(), 2)
+  await link('Open event reports').click()
+  assert.equal(await eventFilter().inputValue(), market)
+  const template = page.getByLabel('Template', { exact: true })
+  assert.equal(await template.getByRole('option').count(), 7)
+  for (const name of ['Executive Event Report', 'Financial Performance Report', 'Attendance Report', 'Department Performance Report',
+    'Sponsorship Report', 'Procurement Report', 'Post-Event Evaluation Report']) {
+    await template.selectOption(name)
+    await table(name).waitFor()
+  }
+  await template.selectOption('Attendance Report')
+  await page.getByLabel('Registration source').selectOption('Partner referral')
+  const downloadWait = page.waitForEvent('download')
+  await button(page, 'Download CSV').click()
+  const download = await downloadWait
+  assert.equal(download.suggestedFilename(), 'attendance-report.csv')
+  const csv = fs.readFileSync(await download.path(), 'utf8')
+  assert.match(csv, /"Event","Registrations","Attended","No-shows"/)
+  assert.match(csv, /"City Makers Market"/)
+  assert.doesNotMatch(csv, /Ghana Business and Innovation Summit/)
+  assert.equal(csv.split('\r\n').length, 2)
+  await page.evaluate(() => {
+    window.print = () => { document.body.dataset.testPrinted = 'yes' }
+  })
+  await button(page, 'Print report').click()
+  assert.equal(await page.locator('body').getAttribute('data-test-printed'), 'yes')
+  await page.emulateMedia({ media: 'print' })
+  assert.equal(await table('Attendance Report').isVisible(), true)
+  assert.equal(await page.getByRole('navigation', { name: 'Demo workspace' }).isVisible(), false)
+  assert.equal(await button(page, 'Print report').isVisible(), false)
+  await page.emulateMedia({ media: 'screen' })
+  await page.getByLabel('From date').fill('2099-01-01')
+  await main(page).getByText('No report rows match these filters.', { exact: true }).waitFor()
+  assert.equal(await button(page, 'Download CSV').isDisabled(), true)
+  await button(page, 'Clear filters').click()
+  await page.setViewportSize({ width: 320, height: 820 })
+  await overflow(page, 'analytics mobile report preview')
+  await analyticsNav()
+  await button(page, 'Reset demo').click()
+  assert.equal(await metric('Total registrations'), allRegistrations)
+  assert.equal(await metric('Total revenue'), 84500)
+  assert.equal(await metric('Total expenditure'), 50400)
+  assert.deepEqual(writes, [])
+  assert.deepEqual(errors, [])
+  done('event tab, seven report previews, filtered CSV, print layout, mobile preview and shared reset')
+  await context.close()
+}
 function verifyProductionAssets() {
   const root = path.resolve('dist/assets')
   const scripts = fs.readdirSync(root).filter((name) => /\.m?js$/.test(name))
   assert.ok(scripts.length, 'Build assets are missing')
   for (const file of scripts) {
     const source = fs.readFileSync(path.join(root, file), 'utf8')
-    assert.doesNotMatch(source, /\/organizer\/departments|sample-department-organization|Development preview — sample data|Regional Founders Forum|Accra Events Collective|Ghana Business and Innovation Summit|Financial Overview|finance-expense-venue|Procurement Overview|sample-supplier-|Logistics Overview|sample-logistics-|\/organizer\/(operations|tasks|my-tasks|approvals|demo)/,
+    assert.doesNotMatch(source, /\/organizer\/departments|sample-department-organization|Development preview — sample data|Regional Founders Forum|Accra Events Collective|Ghana Business and Innovation Summit|Financial Overview|finance-expense-venue|Procurement Overview|sample-supplier-|Logistics Overview|sample-logistics-|Executive Event Report|Analytics & Reports|\/organizer\/(operations|tasks|my-tasks|approvals|demo)/,
       'Prototype leaked into ' + file)
   }
   done('production JavaScript contains no department endpoints, UI notice or synthetic fixture')
@@ -1075,7 +1238,7 @@ async function mainTest() {
     try {
       if ((await fetch(base)).ok) break
     } catch { /* wait for the loopback preview */ }
-    if (attempts >= 100) throw new Error('Local Vite did not start: ' + serverLog)
+    if (attempts >= 300) throw new Error('Local Vite did not start: ' + serverLog)
     await delay(100)
   }
 
@@ -1105,7 +1268,7 @@ async function mainTest() {
     }
     if (mode === '--production') {
       assert.equal(await page.getByRole('link', { name: 'Open Demo Mode', exact: true }).count(), 0)
-      for (const path of [demoRoute, demoRoute + '/finance', demoRoute + '/procurement', demoRoute + '/logistics', demoRoute + '/events/sample/sample-event-forum?tab=logistics', demoRoute + '/events/sample/sample-event-forum?tab=finance', demoRoute + '/events/sample/sample-event-forum?tab=procurement']) {
+      for (const path of [demoRoute, demoRoute + '/finance', demoRoute + '/procurement', demoRoute + '/logistics', demoRoute + '/analytics/reports', demoRoute + '/events/sample/sample-event-forum?tab=analytics', demoRoute + '/events/sample/sample-event-forum?tab=logistics', demoRoute + '/events/sample/sample-event-forum?tab=finance', demoRoute + '/events/sample/sample-event-forum?tab=procurement']) {
         await page.goto(base + path, { waitUntil: 'domcontentloaded' })
         await page.waitForURL(base + '/organizer')
       }
@@ -1117,6 +1280,8 @@ async function mainTest() {
     if (mode === '--production') verifyProductionAssets()
     done(mode + ' excludes the direct route and desktop and mobile links')
     await context.close()
+  } else if (mode === '--analytics') {
+    await analyticsInteractions()
   } else if (mode === '--logistics') {
     await logisticsInteractions()
   } else if (mode === '--procurement') {

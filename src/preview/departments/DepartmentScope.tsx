@@ -1,3 +1,4 @@
+import { createHistory, emptyHistory } from '../analytics/history'
 import { createLogistics, emptyLogistics } from '../logistics/fixtures'
 import { changeLogistics, type LogisticsAction } from '../logistics/model'
 import { createProcurement } from '../procurement/fixtures'
@@ -29,12 +30,12 @@ function createWorkspace(operations: boolean): Workspace {
   const departments = createDepartmentWorkspace()
   if (operations) {
     const workspace = createOperations(departments)
-    return { ...workspace, finance: createFinance(workspace), procurement: createProcurement(workspace), logistics: createLogistics(workspace) }
+    return { ...workspace, finance: createFinance(workspace), procurement: createProcurement(workspace), logistics: createLogistics(workspace), analyticsHistory: createHistory(workspace) }
   }
   return {
     finance: { budgets: [], expenses: [], revenue: [], requests: [] },
     procurement: { vendors: [], requests: [], quotes: [], orders: [] },
-    logistics: emptyLogistics(),
+    logistics: emptyLogistics(), analyticsHistory: emptyHistory(),
     ...departments, tasks: [], submissions: [], invitations: [], personId: departments.people[0].id,
   }
 }

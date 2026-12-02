@@ -1,3 +1,4 @@
+import type { AnalyticsHistory } from './analytics/history'
 import type { LogisticsState } from './logistics/model'
 import type { ProcurementState } from './procurement/model'
 import type { FinanceState } from './finance/model'
@@ -46,7 +47,7 @@ export interface Operations {
   submissions: Submission[]
   invitations: { name: string; email: string; departmentId: string }[]
 }
-export type Workspace = DepartmentWorkspace & Operations & { finance: FinanceState; procurement: ProcurementState; logistics: LogisticsState }
+export type Workspace = DepartmentWorkspace & Operations & { finance: FinanceState; procurement: ProcurementState; logistics: LogisticsState; analyticsHistory: AnalyticsHistory }
 
 export type TaskAction =
   | { type: 'save'; id: string; fields: TaskFields }
