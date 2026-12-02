@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
-import { departmentPreviewEnabled, departmentsPath } from '@/lib/departmentPreview'
+import { departmentPreviewEnabled, departmentsPath, operationsPreviewEnabled } from '@/lib/departmentPreview'
 import {
   OrganizerProvider,
   useOrganizer,
@@ -209,6 +209,15 @@ function OrganizerInvitationsEntry() {
   )
 }
 
+const OperationsPage = operationsPreviewEnabled ? lazy(() => import('@/preview/OperationsPreview')) : null
+
+function OrganizerEventsIndex() {
+  const [params] = useSearchParams()
+  return OperationsPage && params.get('view') !== 'workspace'
+    ? <Suspense fallback={<Spinner size="lg" />}><OperationsPage module="events" /></Suspense>
+    : <EventsListPage />
+}
+
 const DepartmentPreviewPage = departmentPreviewEnabled
   ? lazy(() => import('@/preview/departments/DepartmentPage'))
   : null
@@ -324,7 +333,7 @@ export default function App() {
         }
       >
         <Route path="/organizer" element={<OrganizerDashboardPage />} />
-        <Route path="/organizer/events" element={<EventsListPage />} />
+        <Route path="/organizer/events" element={<OrganizerEventsIndex />} />
         {/* Ordered before :id so "new" is not read as an event id. */}
         <Route path="/organizer/events/new" element={<EventFormPage />} />
         <Route path="/organizer/events/:id" element={<OrganizerEventDetailPage />} />
@@ -339,7 +348,14 @@ export default function App() {
         <Route path="/organizer/people" element={<PeoplePage />} />
         <Route path="/organizer/partners" element={<PartnersPage />} />
         <Route path="/organizer/partners/:partnerId" element={<OrganizationPartnerPage />} />
-        <Route path="/organizer/team" element={<TeamPage />} />
+        {OperationsPage ? <>
+          <Route path="/organizer/team/:personId?" element={<Suspense fallback={<Spinner />}><OperationsPage module="team" /></Suspense>} />
+          <Route path="/organizer/operations" element={<Suspense fallback={<Spinner />}><OperationsPage module="overview" /></Suspense>} />
+          <Route path="/organizer/tasks/:taskId?" element={<Suspense fallback={<Spinner />}><OperationsPage module="tasks" /></Suspense>} />
+          <Route path="/organizer/my-tasks/:personalTaskId?" element={<Suspense fallback={<Spinner />}><OperationsPage module="mine" /></Suspense>} />
+          <Route path="/organizer/approvals/:submissionId?" element={<Suspense fallback={<Spinner />}><OperationsPage module="approvals" /></Suspense>} />
+          <Route path="/organizer/events/sample/:sampleEventId" element={<Suspense fallback={<Spinner />}><OperationsPage module="events" /></Suspense>} />
+        </> : <Route path="/organizer/team" element={<TeamPage />} />}
         {DepartmentPreviewPage && (
           <Route path={departmentsPath + '/:departmentId?'}
             element={<Suspense fallback={<Spinner size="lg" />}><DepartmentPreviewPage /></Suspense>} />

@@ -2,13 +2,25 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import { useAuth } from '@/context/AuthContext'
 import { useOrganizer } from '@/context/OrganizerContext'
 import { createDepartmentWorkspace } from './fixtures'
-import { changeDepartments, type DepartmentChange, type DepartmentWorkspace } from './model'
+import { changeDepartments, type DepartmentChange } from './model'
+import { createOperations } from '../operationsFixtures'
+import { changeOperations, type TaskAction, type Workspace } from '../operationsModel'
+import { operationsPreviewEnabled } from '@/lib/departmentPreview'
+import { Button } from '@/components/ui/Button'
 
-type LoadState = { status: 'loading' } | { status: 'error' } | { status: 'ready'; data: DepartmentWorkspace }
+type LoadState = { status: 'loading' } | { status: 'error' } | { status: 'ready'; data: Workspace }
 interface DepartmentContextValue {
   state: LoadState
   retry: () => void
   change: (action: DepartmentChange) => void
+  operate: (action: TaskAction) => void
+}
+
+function createWorkspace(): Workspace {
+  const departments = createDepartmentWorkspace()
+  return operationsPreviewEnabled ? createOperations(departments) : {
+    ...departments, tasks: [], submissions: [], invitations: [], personId: departments.people[0].id,
+  }
 }
 
 const DepartmentContext = createContext<DepartmentContextValue | null>(null)
@@ -18,7 +30,7 @@ function DepartmentScope({ children }: { children: ReactNode }) {
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let current = true
-    Promise.resolve().then(createDepartmentWorkspace).then(
+    Promise.resolve().then(createWorkspace).then(
       (data) => { if (current) setState({ status: 'ready', data }) },
       () => { if (current) setState({ status: 'error' }) },
     )
@@ -33,9 +45,25 @@ function DepartmentScope({ children }: { children: ReactNode }) {
         setAttempt((previous) => previous + 1)
       },
       change: (action) => setState((previous) => previous.status === 'ready'
-        ? { status: 'ready', data: changeDepartments(previous.data, action) }
+        ? { status: 'ready', data: { ...previous.data, ...changeDepartments(previous.data, action) } }
+        : previous),
+      operate: (action) => setState((previous) => previous.status === 'ready'
+        ? { status: 'ready', data: changeOperations(previous.data, action) }
         : previous),
     }}>
+      {operationsPreviewEnabled && state.status === 'ready' && (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-primary-200 bg-primary-50 p-3 text-sm text-primary-900">
+          <div><strong>Sample data</strong><span className="ml-2">Accra Events Collective</span></div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="preview-person">Viewing as</label>
+            <select id="preview-person" className="max-w-full rounded-md border border-gray-300 bg-white px-2 py-1.5" value={state.data.personId}
+              onChange={(event) => setState({ status: 'ready', data: changeOperations(state.data, { type: 'person', personId: event.target.value }) })}>
+              {state.data.people.map((person) => <option key={person.id} value={person.id}>{person.name}{state.data.departments.some((department) => department.lead?.personId === person.id) ? ' (Department lead)' : ''}</option>)}
+            </select>
+            <Button size="sm" variant="secondary" onClick={() => setState({ status: 'ready', data: createWorkspace() })}>Reset demo</Button>
+          </div>
+        </div>
+      )}
       {children}
     </DepartmentContext.Provider>
   )

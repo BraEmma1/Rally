@@ -49,7 +49,7 @@ function DialogContents({ children }: { children: ReactNode }) {
   return <div ref={content}>{children}</div>
 }
 
-function PreviewSheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function PreviewSheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return <SheetDialog title={title} onClose={onClose}><DialogContents>{children}</DialogContents></SheetDialog>
 }
 

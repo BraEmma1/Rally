@@ -1,0 +1,224 @@
+import { useState, type FormEvent } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Button } from '@/components/ui/Button'
+import { Input, Label, Select, Textarea } from '@/components/ui/Input'
+import { PageHeader } from '@/components/ui/PageHeader'
+import { PreviewSheet } from './departments/DepartmentDialogs'
+import { overdue, priorities, statuses, type Status, type Task, type TaskFields } from './operationsModel'
+import {
+  dateLabel, departmentName, departmentPath, Empty, eventName, eventPath, linkStyle, Metrics, paths, personName,
+  personPath, rowStyle, Section, submissionPath, taskPath, TaskRows, TaskStatus, toggleStyle, type PreviewProps,
+} from './operationsUI'
+
+export default function TasksPreview(props: PreviewProps) {
+  const { taskId } = useParams()
+  const navigate = useNavigate()
+  const task = props.data.tasks.find((item) => item.id === taskId)
+  if (!taskId) return <TaskDirectory {...props} />
+  if (taskId === 'new') return <TaskEditor {...props} onClose={() => navigate(paths.tasks)} />
+  if (!task) return <Empty>Task unavailable. <Link className={linkStyle} to={paths.tasks}>Return to Tasks</Link></Empty>
+  return <TaskDetail key={task.id} task={task} {...props} />
+}
+
+function TaskDirectory({ data, operate }: PreviewProps) {
+  const [query, setQuery] = useState('')
+  const [status, setStatus] = useState('')
+  const [department, setDepartment] = useState('')
+  const [eventId, setEventId] = useState('')
+  const [priority, setPriority] = useState('')
+  const [board, setBoard] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const tasks = data.tasks.filter((task) => (!status || task.status === status) &&
+    (!department || (department === 'none' ? !task.departmentId : task.departmentId === department)) &&
+    (!eventId || task.eventId === eventId) && (!priority || task.priority === priority) &&
+    [task.title, task.description, personName(data, task.personId)].some((text) => text.toLowerCase().includes(query.trim().toLowerCase())))
+  return <div className="space-y-5">
+    <PageHeader title="Tasks" description="Plan deliverables and track progress across events."
+      actions={<Button onClick={() => setCreating(true)}>Create task</Button>} />
+    <Metrics items={[
+      { label: 'Total tasks', value: data.tasks.length },
+      { label: 'In progress', value: data.tasks.filter((task) => task.status === 'In Progress').length },
+      { label: 'In review', value: data.tasks.filter((task) => task.status === 'In Review').length },
+      { label: 'Overdue', value: data.tasks.filter(overdue).length },
+    ]} />
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <Input className="max-w-sm" aria-label="Search tasks" placeholder="Search tasks or assignees" value={query} onChange={(event) => setQuery(event.target.value)} />
+      <div aria-label="Task view" role="group" className="flex gap-1 rounded-lg border border-gray-200 bg-white p-1">
+        <button type="button" className={toggleStyle(!board)} aria-pressed={!board} onClick={() => setBoard(false)}>List</button>
+        <button type="button" className={toggleStyle(board)} aria-pressed={board} onClick={() => setBoard(true)}>Board</button>
+      </div>
+    </div>
+    <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+      <Select aria-label="Task status filter" value={status} onChange={(event) => setStatus(event.target.value)}>
+        <option value="">All statuses</option>{statuses.map((item) => <option key={item}>{item}</option>)}
+      </Select>
+      <Select aria-label="Task department filter" value={department} onChange={(event) => setDepartment(event.target.value)}>
+        <option value="">All departments</option><option value="none">No department</option>
+        {data.departments.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </Select>
+      <Select aria-label="Task event filter" value={eventId} onChange={(event) => setEventId(event.target.value)}>
+        <option value="">All events</option>{data.events.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </Select>
+      <Select aria-label="Task priority filter" value={priority} onChange={(event) => setPriority(event.target.value)}>
+        <option value="">All priorities</option>{priorities.map((item) => <option key={item}>{item}</option>)}
+      </Select>
+    </div>
+    {board ? <div aria-label="Task board" className="grid grid-cols-[repeat(5,minmax(11rem,1fr))] gap-2 overflow-x-auto pb-2">
+      {statuses.map((item) => <BoardColumn key={item} status={item} tasks={tasks.filter((task) => task.status === item)} data={data} />)}
+    </div> : <Section title={tasks.length + (tasks.length === 1 ? ' task' : ' tasks')}><TaskRows tasks={tasks} data={data} /></Section>}
+    {creating && <TaskEditor data={data} operate={operate} onClose={() => setCreating(false)} />}
+  </div>
+}
+
+function BoardColumn({ status, tasks, data }: Omit<PreviewProps, 'operate'> & { status: Status; tasks: Task[] }) {
+  return <section className="space-y-2 rounded-lg border border-gray-200 bg-gray-100 p-2">
+    <h2 className="px-1 py-1 text-sm font-semibold text-gray-800">{status} <span className="ml-1 text-gray-500">{tasks.length}</span></h2>
+    {tasks.map((task) => <div key={task.id} className="space-y-1 rounded-md border border-gray-200 bg-white p-3 text-sm">
+      <Link to={taskPath(task.id)} className={linkStyle}>{task.title}</Link>
+      <p className="text-gray-600">{personName(data, task.personId)}</p>
+      <p className={overdue(task) ? 'text-error-700' : 'text-gray-600'}>{dateLabel(task.due)} · {task.priority}</p>
+    </div>)}
+  </section>
+}
+
+function TaskEditor({ task, data, operate, onClose }: PreviewProps & { task?: Task; onClose: () => void }) {
+  const navigate = useNavigate()
+  const [error, setError] = useState('')
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const fields = new FormData(event.currentTarget)
+    const value = (name: string) => String(fields.get(name) ?? '').trim()
+    const values: TaskFields = {
+      title: value('title'), description: value('description'), departmentId: value('department'),
+      personId: task?.status === 'In Review' ? task.personId : value('assignee'),
+      eventId: value('event'), priority: value('priority') as TaskFields['priority'], due: value('due'),
+    }
+    if (!values.title || !values.description) {
+      setError('Enter a title and instructions.')
+      return
+    }
+    if (!values.departmentId && !values.personId) {
+      setError('Assign the task to a department or a staff member.')
+      return
+    }
+    const id = task?.id ?? crypto.randomUUID()
+    operate({ type: 'save', id, fields: values })
+    onClose()
+    if (!task) navigate(taskPath(id))
+  }
+  return <PreviewSheet title={task ? 'Edit task' : 'Create task'} onClose={onClose}>
+    <form className="space-y-4" onSubmit={save}>
+      <div><Label htmlFor="task-title">Task title</Label><Input id="task-title" name="title" required maxLength={140} defaultValue={task?.title} data-preview-focus /></div>
+      <div><Label htmlFor="task-description">Description and instructions</Label>
+        <Textarea id="task-description" name="description" required rows={4} defaultValue={task?.description} /></div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div><Label htmlFor="task-department">Department</Label><Select id="task-department" name="department" defaultValue={task?.departmentId ?? ''}>
+          <option value="">No department</option>{data.departments.filter((item) => item.status === 'active' || item.id === task?.departmentId)
+            .map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </Select></div>
+        <div><Label htmlFor="task-assignee">Assignee</Label><Select id="task-assignee" name="assignee" defaultValue={task?.personId ?? ''} disabled={task?.status === 'In Review'}>
+          <option value="">No individual assignee</option>{data.people.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </Select></div>
+        <div><Label htmlFor="task-event">Event</Label><Select id="task-event" name="event" defaultValue={task?.eventId ?? ''}>
+          <option value="">No event</option>{data.events.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </Select></div>
+        <div><Label htmlFor="task-priority">Priority</Label><Select id="task-priority" name="priority" defaultValue={task?.priority ?? 'Normal'}>
+          {priorities.map((item) => <option key={item}>{item}</option>)}
+        </Select></div>
+        <div><Label htmlFor="task-due">Due date</Label><Input id="task-due" name="due" type="date" defaultValue={task?.due} /></div>
+      </div>
+      {error && <p role="alert" className="text-sm text-error-700">{error}</p>}
+      <Button type="submit">{task ? 'Save task' : 'Create task'}</Button>
+    </form>
+  </PreviewSheet>
+}
+
+export function TextAction({ label, button, onSave }: { label: string; button: string; onSave: (text: string) => void }) {
+  const [text, setText] = useState('')
+  return <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); if (text.trim()) { onSave(text.trim()); setText('') } }}>
+    <Input aria-label={label} placeholder={label} required value={text} onChange={(event) => setText(event.target.value)} />
+    <Button type="submit" size="sm" variant="secondary" disabled={!text.trim()}>{button}</Button>
+  </form>
+}
+
+export function TaskDetail({ task, data, operate, personal = false }: PreviewProps & { task: Task; personal?: boolean }) {
+  const [editing, setEditing] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const history = data.submissions.filter((item) => item.taskId === task.id)
+  const latest = history[0]
+  const isAssignee = task.personId === data.personId
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const text = String(form.get('description')).trim()
+    if (!text) return
+    const attachments = String(form.get('attachments')).split(',').map((item) => item.trim()).filter(Boolean)
+    operate({ type: 'submit', id: task.id, text, attachments })
+    setSubmitting(false)
+  }
+  return <div className="space-y-5">
+    <Link className={linkStyle} to={personal ? paths.mine : paths.tasks}>← {personal ? 'My Tasks' : 'Tasks'}</Link>
+    <PageHeader title={task.title} actions={<>
+      <TaskStatus status={task.status} />
+      {!personal && <Button variant="secondary" onClick={() => setEditing(true)}>Edit task</Button>}
+      {task.status === 'To Do' && (isAssignee || !personal) &&
+        <Button onClick={() => operate({ type: 'status', id: task.id, status: 'In Progress' })}>Start task</Button>}
+      {task.status === 'In Progress' && !personal &&
+        <Button variant="secondary" onClick={() => operate({ type: 'status', id: task.id, status: 'To Do' })}>Move to To Do</Button>}
+      {isAssignee && ['In Progress', 'Changes Requested'].includes(task.status) &&
+        <Button onClick={() => setSubmitting(true)}>{task.status === 'Changes Requested' ? 'Resubmit for review' : 'Submit for review'}</Button>}
+    </>} />
+    {latest?.status === 'Changes Requested' && <div role="status" className="rounded-md border border-warning-200 bg-warning-50 p-4 text-sm text-warning-800">
+      <strong>Reviewer feedback</strong><p className="mt-1 whitespace-pre-wrap break-words">{latest.feedback}</p>
+    </div>}
+    <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+      <Section title="Instructions">
+        <p className="whitespace-pre-wrap break-words text-sm text-gray-700">{task.description}</p>
+      </Section>
+      <Section title="Assignment">
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
+          <dt className="text-gray-500">Department</dt><dd>{task.departmentId ? <Link className={linkStyle} to={departmentPath(task.departmentId)}>{departmentName(data, task.departmentId)}</Link> : 'No department'}</dd>
+          <dt className="text-gray-500">Assignee</dt><dd>{task.personId ? <Link className={linkStyle} to={personPath(task.personId)}>{personName(data, task.personId)}</Link> : 'Unassigned'}</dd>
+          <dt className="text-gray-500">Event</dt><dd>{task.eventId ? <Link className={linkStyle} to={eventPath(task.eventId)}>{eventName(data, task.eventId)}</Link> : 'No event'}</dd>
+          <dt className="text-gray-500">Priority</dt><dd>{task.priority}</dd>
+          <dt className="text-gray-500">Due date</dt><dd className={overdue(task) ? 'font-medium text-error-700' : ''}>{dateLabel(task.due)}{overdue(task) && ' · Overdue'}</dd>
+        </dl>
+      </Section>
+    </div>
+    <div className="grid gap-5 lg:grid-cols-2">
+      <Section title={'Checklist · ' + task.checklist.filter((item) => item.done).length + '/' + task.checklist.length}>
+        <ul className="mb-3 divide-y divide-gray-100">{task.checklist.map((item) => <li key={item.id} className="py-2">
+          <label className="flex items-start gap-2 text-sm text-gray-700"><input type="checkbox" className="mt-0.5 accent-primary-600"
+            checked={item.done} disabled={task.status === 'Completed' || task.status === 'In Review'}
+            onChange={() => operate({ type: 'check', id: task.id, itemId: item.id })} />{item.title}</label>
+        </li>)}</ul>
+        {!['Completed', 'In Review'].includes(task.status) &&
+          <TextAction label="New checklist item" button="Add item" onSave={(text) => operate({ type: 'check-add', id: task.id, text })} />}
+      </Section>
+      <Section title="Submission history">
+        {!history.length && <Empty>No submissions yet.</Empty>}
+        <ul className="divide-y divide-gray-100">{history.map((item) => <li key={item.id} className={rowStyle}>
+          <Link className={linkStyle} to={submissionPath(item.id)}>{dateLabel(item.at)} · {item.status}</Link>
+          <span className="text-sm text-gray-600">{personName(data, item.personId)}</span>
+        </li>)}</ul>
+      </Section>
+    </div>
+    <Section title="Comments and activity">
+      <TextAction label={personal ? 'Progress update' : 'Write a comment'} button={personal ? 'Post progress update' : 'Post comment'}
+        onSave={(text) => operate({ type: personal ? 'progress' : 'comment', id: task.id, text })} />
+      <ul className="mt-3 divide-y divide-gray-100">{task.activity.map((item) => <li key={item.id} className="py-3 text-sm">
+        <p className="break-words">{item.text}</p><p className="mt-0.5 text-gray-500">{personName(data, item.author)} · {dateLabel(item.at)}</p>
+      </li>)}</ul>
+    </Section>
+    {editing && <TaskEditor task={task} data={data} operate={operate} onClose={() => setEditing(false)} />}
+    {submitting && <PreviewSheet title="Submit work for review" onClose={() => setSubmitting(false)}>
+      <form className="space-y-4" onSubmit={submit}>
+        <div><Label htmlFor="submit-description">Submitted work description</Label>
+          <Textarea id="submit-description" name="description" required rows={4} data-preview-focus /></div>
+        <div><Label htmlFor="submit-attachments">Simulated attachment names</Label>
+          <Input id="submit-attachments" name="attachments" placeholder="handoff.pdf, checklist.xlsx" /></div>
+        <Button type="submit">Send for review</Button>
+      </form>
+    </PreviewSheet>}
+  </div>
+}

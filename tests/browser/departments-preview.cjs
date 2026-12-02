@@ -10,11 +10,13 @@ const { chromium } = require('playwright-core')
 const { launchBrowser } = require('./launch.cjs')
 
 const mode = process.argv[2] || '--test'
-assert.ok(['--test', '--review', '--disabled', '--production'].includes(mode), 'Unknown preview test mode')
-const port = mode === '--production' ? 5238 : mode === '--disabled' ? 5239 : 5237
+assert.ok(['--test', '--review', '--operations', '--disabled', '--production'].includes(mode), 'Unknown preview test mode')
+const ports = { '--test': 5237, '--production': 5238, '--disabled': 5239, '--operations': 5240, '--review': 5241 }
+const port = ports[mode]
 const base = 'http://127.0.0.1:' + port
 const api = 'http://localhost:54321'
 const route = '/organizer/departments'
+const operationsRoute = '/organizer/operations'
 const notice = 'Development preview — sample data'
 const uid = 'd0100000-0000-4000-8000-000000000001'
 const uid2 = 'd0100000-0000-4000-8000-000000000002'
@@ -35,7 +37,7 @@ const env = {
   ...process.env,
   VITE_SUPABASE_URL: api,
   VITE_SUPABASE_ANON_KEY: 'department-preview-stub',
-  VITE_RALLY_DEPARTMENTS_PREVIEW: mode === '--disabled' ? '0' : '1',
+  VITE_RALLY_DEPARTMENTS_PREVIEW: mode === '--disabled' ? '0' : mode === '--test' ? '1' : 'operations',
 }
 const vite = require.resolve('vite/package.json').replace(/package\.json$/, 'bin/vite.js')
 const server = spawn(process.execPath,
@@ -85,7 +87,7 @@ async function fixture(pageContext) {
     if (url.origin === base) return intercept.continue()
     if (url.origin !== api) return intercept.abort()
     const method = req.method()
-    if (/sample-department|Technical Support|Only First Organizer|Regional Founders Forum/i
+    if (/sample-department|Technical Support|Only First Organizer|Regional Founders Forum|Accra Events Collective|sample-task-|sample-staff-/i
       .test(decodeURIComponent(req.url()) + (req.postData() ?? ''))) {
       writes.push('Synthetic department data in ' + method + ' ' + url.pathname)
       return intercept.abort()
@@ -418,13 +420,143 @@ async function interactions() {
   await context.close()
 }
 
+async function operationsInteractions() {
+  const { context, page } = await open(1440, 1000, operationsRoute)
+  const navigation = (name) => page.locator('aside').getByRole('link', { name, exact: true })
+  const link = (name) => main(page).getByRole('link', { name, exact: true })
+  const identity = () => page.getByLabel('Viewing as')
+  const title = 'Prepare the sponsor desk'
+  const metric = (label) => main(page).getByRole('term').filter({ hasText: label }).locator('..').getByRole('definition')
+  const readMetric = async (label) => Number(await metric(label).textContent())
+
+  await heading(page, 'Operations Overview').waitFor({ timeout: 10000 }).catch(async (error) => {
+    throw new Error(page.url() + '\n' + await page.locator('body').innerText() + '\n' + JSON.stringify(errors), { cause: error })
+  })
+  assert.equal(await readMetric('Active departments'), 6)
+  assert.equal(await readMetric('Total staff'), 20)
+  assert.equal(await readMetric('Active events'), 3)
+  assert.equal(await readMetric('Total tasks'), 30)
+  const initialPending = await readMetric('Pending approvals')
+  const initialCompleted = await readMetric('Completed tasks')
+
+  await navigation('Team').click()
+  await main(page).getByLabel('Search staff').fill('Akosua')
+  await main(page).getByLabel('Filter staff by department').selectOption('sample-production')
+  await link('Akosua Boateng').click()
+  await heading(page, 'Akosua Boateng').waitFor()
+  await link('Event Operations').waitFor()
+  await link('Technical Production').waitFor()
+  await navigation('Team').click()
+  await button(page, 'Invite staff').click()
+  const invitation = dialog(page, 'Invite staff')
+  await invitation.getByLabel('Full name').fill('Ama Test')
+  await invitation.getByLabel('Email address').fill('ama@example.test')
+  await invitation.getByRole('button', { name: 'Create simulated invitation' }).click()
+  await main(page).getByText('ama@example.test', { exact: false }).waitFor()
+  done('staff search, department filtering, multiple memberships and simulated invitation')
+
+  await navigation('Tasks').click()
+  await button(page, 'Create task').click()
+  const editor = dialog(page, 'Create task')
+  await editor.getByLabel('Task title').fill(title)
+  await editor.getByLabel('Description and instructions').fill('Print a sign and bring spare badges.')
+  await editor.getByLabel('Assignee').selectOption('sample-staff-1')
+  await editor.getByLabel('Event').selectOption('sample-event-forum')
+  await editor.getByLabel('Priority').selectOption('High')
+  await editor.getByLabel('Due date').fill('2099-12-10')
+  await editor.getByRole('button', { name: 'Create task' }).click()
+  await heading(page, title).waitFor()
+  await button(page, 'Edit task').click()
+  const edit = dialog(page, 'Edit task')
+  await edit.getByLabel('Priority').selectOption('Urgent')
+  await edit.getByRole('button', { name: 'Save task' }).click()
+  await main(page).getByText('Urgent', { exact: true }).waitFor()
+  await navigation('Tasks').click()
+  await main(page).getByLabel('Search tasks').fill(title)
+  await main(page).getByLabel('Task department filter').selectOption('none')
+  await button(page, 'Board').click()
+  await link(title).waitFor()
+  done('task creation and editing, direct assignment, search, filters and Kanban')
+
+  await identity().selectOption('sample-staff-1')
+  await navigation('My Tasks').click()
+  await link(title).click()
+  await button(page, 'Start task').click()
+  await main(page).getByLabel('Progress update').fill('Picked up the printed signs.')
+  await button(page, 'Post progress update').click()
+  await main(page).getByText('Progress update: Picked up the printed signs.').waitFor()
+  await main(page).getByLabel('New checklist item').fill('Pack spare badges')
+  await button(page, 'Add item').click()
+  await main(page).getByRole('checkbox', { name: 'Pack spare badges' }).check()
+  async function submit(action, description) {
+    await button(page, action).click()
+    const form = dialog(page, 'Submit work for review')
+    await form.getByLabel('Submitted work description').fill(description)
+    await form.getByLabel('Simulated attachment names').fill('handoff.pdf')
+    await form.getByRole('button', { name: 'Send for review' }).click()
+    await main(page).getByText('In Review', { exact: true }).waitFor()
+  }
+  await submit('Submit for review', 'First delivery is ready.')
+  await navigation('Operations Overview').click()
+  assert.equal(await readMetric('Total tasks'), 31)
+  assert.equal(await readMetric('Pending approvals'), initialPending + 1)
+  await navigation('Approvals').click()
+  await link(title).click()
+  await main(page).getByText('handoff.pdf', { exact: true }).waitFor()
+  assert.equal(await button(page, 'Approve').count(), 0)
+  await identity().selectOption('sample-person-nadia')
+  await main(page).getByLabel('Reviewer comments').fill('Include the staffing plan in the handoff.')
+  await button(page, 'Request changes').click()
+  await main(page).getByText('Include the staffing plan in the handoff.', { exact: true }).waitFor()
+  await identity().selectOption('sample-staff-1')
+  await navigation('My Tasks').click()
+  await link(title).click()
+  await main(page).getByText('Reviewer feedback', { exact: true }).waitFor()
+  await submit('Resubmit for review', 'Staffing plan added.')
+  await identity().selectOption('sample-person-nadia')
+  await navigation('Events').click()
+  await link('Ghana Business and Innovation Summit').click()
+  await button(page, 'Operations').click()
+  const eventPending = await readMetric('Pending approvals')
+  const readiness = await metric('Overall readiness').textContent()
+  await page.getByRole('region', { name: 'Pending approvals' }).getByRole('link', { name: title, exact: true }).click()
+  await button(page, 'Approve').click()
+  await link('Open task').click()
+  await main(page).getByText('Completed', { exact: true }).waitFor()
+  await navigation('Events').click()
+  await link('Ghana Business and Innovation Summit').click()
+  await button(page, 'Operations').click()
+  assert.equal(await readMetric('Pending approvals'), eventPending - 1)
+  assert.ok(parseInt(await metric('Overall readiness').textContent()) > parseInt(readiness))
+  await link('Technical Production').click()
+  await heading(page, 'Technical Production').waitFor()
+  await navigation('Operations Overview').click()
+  assert.equal(await readMetric('Completed tasks'), initialCompleted + 1)
+  assert.equal(await readMetric('Pending approvals'), initialPending)
+  await identity().selectOption('sample-staff-1')
+  await navigation('My Tasks').click()
+  await page.getByRole('region', { name: 'Completed history' }).getByRole('link', { name: title, exact: true }).waitFor()
+  done('staff progress, review, revision, resubmission, approval and cross-module metric updates')
+
+  await page.setViewportSize({ width: 320, height: 820 })
+  await button(page, 'More menu').click()
+  await dialog(page, 'Organizer menu').getByRole('link', { name: 'Tasks', exact: true }).click()
+  await button(page, 'Board').click()
+  await overflow(page, 'operations mobile board')
+  await button(page, 'Reset demo').click()
+  assert.equal(await readMetric('Total tasks'), 30)
+  assert.deepEqual(writes, [])
+  assert.deepEqual(errors, [])
+  done('mobile navigation and scrollable board, reset, no observed backend writes or page errors')
+  await context.close()
+}
 function verifyProductionAssets() {
   const root = path.resolve('dist/assets')
   const scripts = fs.readdirSync(root).filter((name) => /\.m?js$/.test(name))
   assert.ok(scripts.length, 'Build assets are missing')
   for (const file of scripts) {
     const source = fs.readFileSync(path.join(root, file), 'utf8')
-    assert.doesNotMatch(source, /\/organizer\/departments|sample-department-organization|Development preview — sample data|Regional Founders Forum/,
+    assert.doesNotMatch(source, /\/organizer\/departments|sample-department-organization|Development preview — sample data|Regional Founders Forum|Accra Events Collective|Ghana Business and Innovation Summit|\/organizer\/(operations|tasks|my-tasks|approvals)/,
       'Prototype leaked into ' + file)
   }
   done('production JavaScript contains no department endpoints, UI notice or synthetic fixture')
@@ -444,9 +576,9 @@ async function mainTest() {
     browser = await chromium.launch(process.env.CHROME_PATH
       ? { executablePath: process.env.CHROME_PATH, headless: false }
       : { channel: 'chrome', headless: false })
-    const { page } = await open(1440, 1000)
-    await view(page, 'Event Operations').waitFor()
-    console.log('Local fixture review is open. Close the browser to stop the preview.')
+    const { page } = await open(1440, 1000, operationsRoute)
+    await heading(page, 'Operations Overview').waitFor()
+    console.log('Local fixture review is open at ' + base + operationsRoute + '. Close the browser to stop the preview.')
     await new Promise((resolve) => { browser.once('disconnected', resolve); page.once('close', resolve) })
     return
   }
@@ -461,9 +593,18 @@ async function mainTest() {
     await page.setViewportSize({ width: 320, height: 820 })
     await button(page, 'More menu').click()
     assert.equal(await dialog(page, 'Organizer menu').getByRole('link', { name: 'Departments', exact: true }).count(), 0)
+    for (const name of ['Operations Overview', 'Tasks', 'My Tasks', 'Approvals']) {
+      assert.equal(await page.getByRole('link', { name, exact: true }).count(), 0)
+    }
+    for (const path of [operationsRoute, '/organizer/tasks', '/organizer/my-tasks', '/organizer/approvals', '/organizer/events/sample/sample-event-forum']) {
+      await page.goto(base + path, { waitUntil: 'domcontentloaded' })
+      await page.waitForURL(base + '/organizer')
+    }
     if (mode === '--production') verifyProductionAssets()
     done(mode + ' excludes the direct route and desktop and mobile links')
     await context.close()
+  } else if (mode === '--operations') {
+    await operationsInteractions()
   } else {
     fs.mkdirSync(output, { recursive: true })
     await interactions()
