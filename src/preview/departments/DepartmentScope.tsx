@@ -1,3 +1,5 @@
+import { createFinance } from '../finance/fixtures'
+import { changeFinance, type FinanceAction } from '../finance/model'
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { useAuth } from '@/context/AuthContext'
 import { useOrganizer } from '@/context/OrganizerContext'
@@ -14,11 +16,17 @@ interface DepartmentContextValue {
   retry: () => void
   change: (action: DepartmentChange) => void
   operate: (action: TaskAction) => void
+  updateFinance: (action: FinanceAction) => void
 }
 
 function createWorkspace(operations: boolean): Workspace {
   const departments = createDepartmentWorkspace()
-  return operations ? createOperations(departments) : {
+  if (operations) {
+    const workspace = createOperations(departments)
+    return { ...workspace, finance: createFinance(workspace) }
+  }
+  return {
+    finance: { budgets: [], expenses: [], revenue: [], requests: [] },
     ...departments, tasks: [], submissions: [], invitations: [], personId: departments.people[0].id,
   }
 }
@@ -49,6 +57,9 @@ function DepartmentScope({ children, operations }: { children: ReactNode; operat
         : previous),
       operate: (action) => setState((previous) => previous.status === 'ready'
         ? { status: 'ready', data: changeOperations(previous.data, action) }
+        : previous),
+      updateFinance: (action) => setState((previous) => previous.status === 'ready'
+        ? { status: 'ready', data: { ...previous.data, finance: changeFinance(previous.data, action) } }
         : previous),
     }}>
       {operations && state.status === 'ready' && (

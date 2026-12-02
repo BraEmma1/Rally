@@ -1,4 +1,5 @@
-﻿import type { DepartmentWorkspace } from './departments/model'
+import type { FinanceState } from './finance/model'
+import type { DepartmentWorkspace } from './departments/model'
 
 export const statuses = ['To Do', 'In Progress', 'In Review', 'Changes Requested', 'Completed'] as const
 export type Status = typeof statuses[number]
@@ -43,7 +44,7 @@ export interface Operations {
   submissions: Submission[]
   invitations: { name: string; email: string; departmentId: string }[]
 }
-export type Workspace = DepartmentWorkspace & Operations
+export type Workspace = DepartmentWorkspace & Operations & { finance: FinanceState }
 
 export type TaskAction =
   | { type: 'save'; id: string; fields: TaskFields }

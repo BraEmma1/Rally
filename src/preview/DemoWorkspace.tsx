@@ -1,4 +1,4 @@
-﻿import { Link, NavLink, Navigate, Route, Routes } from 'react-router-dom'
+import { Link, NavLink, Navigate, Route, Routes } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
 import { useOrganizer } from '@/context/OrganizerContext'
 import { demoPath } from '@/lib/departmentPreview'
@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils'
 import DepartmentPage from './departments/DepartmentPage'
 import DepartmentScope from './departments/DepartmentScope'
 import OperationsPreview from './OperationsPreview'
+import FinancePreview from './finance/FinancePreview'
 
 const sections = [
   { path: 'operations', label: 'Operations Overview' },
@@ -15,6 +16,7 @@ const sections = [
   { path: 'tasks', label: 'Tasks' },
   { path: 'my-tasks', label: 'My Tasks' },
   { path: 'approvals', label: 'Approvals' },
+  { path: 'finance', label: 'Finance' },
 ]
 
 export default function DemoWorkspace() {
@@ -46,6 +48,7 @@ export default function DemoWorkspace() {
           <Route path="tasks/:taskId?" element={<OperationsPreview module="tasks" />} />
           <Route path="my-tasks/:personalTaskId?" element={<OperationsPreview module="mine" />} />
           <Route path="approvals/:submissionId?" element={<OperationsPreview module="approvals" />} />
+          <Route path="finance/:financeSection?" element={<FinancePreview />} />
           <Route path="events" element={<OperationsPreview module="events" />} />
           <Route path="events/sample/:sampleEventId" element={<OperationsPreview module="events" />} />
           <Route path="*" element={<Navigate to={demoPath} replace />} />
