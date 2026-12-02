@@ -1,5 +1,6 @@
 import { useParams, useSearchParams } from 'react-router-dom'
 import { PreviewLink as Link, useIsolatedDemo } from './previewRouting'
+import { useDepartmentPreview } from './departments/DepartmentScope'
 import { EventAnalytics } from './analytics/AnalyticsPreview'
 import { LogisticsOverview } from './logistics/LogisticsPreview'
 import { ProcurementOverview } from './procurement/ProcurementPreview'
@@ -10,17 +11,20 @@ import { completion, overdue, upcoming } from './operationsModel'
 import { dateLabel, departmentPath, Empty, eventPath, linkStyle, Metrics, paths, personName, personPath, rowStyle, Section, submissionPath, TaskRows, toggleStyle, type PreviewProps } from './operationsUI'
 
 const stages = ['Final preparation', 'Planning in progress', 'Early planning']
-export default function EventsPreview({ data }: PreviewProps) {
+export default function EventsPreview({ data, sampleEventId: override }: PreviewProps & { sampleEventId?: string }) {
   const isolated = useIsolatedDemo()
-  const { sampleEventId } = useParams()
+  const { sampleEventId: routeId } = useParams()
+  const sampleEventId = override ?? routeId
+  const context = useDepartmentPreview()
+  const extended = isolated || !!context?.unified
   const [params, setParams] = useSearchParams()
   const eventId = sampleEventId ?? ''
   const event = data.events.find((item) => item.id === eventId)
   const operations = params.get('tab') === 'operations'
-  const finance = isolated && params.get('tab') === 'finance'
-  const procurement = isolated && params.get('tab') === 'procurement'
-  const logistics = isolated && params.get('tab') === 'logistics'
-  const analytics = isolated && params.get('tab') === 'analytics'
+  const finance = extended && params.get('tab') === 'finance'
+  const procurement = extended && params.get('tab') === 'procurement'
+  const logistics = extended && params.get('tab') === 'logistics'
+  const analytics = extended && params.get('tab') === 'analytics'
 
   if (!sampleEventId) return <div className="space-y-5">
     <PageHeader title="Events" description="Explore the Accra Events Collective event portfolio." />
@@ -41,18 +45,7 @@ export default function EventsPreview({ data }: PreviewProps) {
   const late = tasks.filter(overdue)
   const stage = stages[data.events.indexOf(event)]
 
-  return <div className="space-y-5">
-    <Link className={linkStyle} to={paths.events}>← Events</Link>
-    <PageHeader title={event.name} description={dateLabel(event.date)} actions={<Badge variant="primary">{stage}</Badge>} />
-    <nav aria-label="Event detail" className="flex flex-wrap gap-2 border-b border-gray-200">
-      <button type="button" className={toggleStyle(!operations && !finance && !procurement && !logistics && !analytics)} aria-pressed={!operations && !finance && !procurement && !logistics && !analytics} onClick={() => setParams({})}>Overview</button>
-      <button type="button" className={toggleStyle(operations)} aria-pressed={operations} onClick={() => setParams({ tab: 'operations' })}>Operations</button>
-      {isolated && <button type="button" className={toggleStyle(finance)} aria-pressed={finance} onClick={() => setParams({ tab: 'finance' })}>Finance</button>}
-      {isolated && <button type="button" className={toggleStyle(procurement)} aria-pressed={procurement} onClick={() => setParams({ tab: 'procurement' })}>Procurement</button>}
-      {isolated && <button type="button" className={toggleStyle(logistics)} aria-pressed={logistics} onClick={() => setParams({ tab: 'logistics' })}>Logistics</button>}
-      {isolated && <button type="button" className={toggleStyle(analytics)} aria-pressed={analytics} onClick={() => setParams({ tab: 'analytics' })}>Analytics</button>}
-    </nav>
-    {analytics ? <EventAnalytics data={data} eventId={event.id} /> : logistics ? <LogisticsOverview data={data} eventId={event.id} /> : procurement ? <ProcurementOverview data={data} eventId={event.id} /> : finance ? <FinanceOverview data={data} eventId={event.id} /> : operations ? <>
+  const operationsPanel = <>
       <Metrics items={[
         { label: 'Overall readiness', value: completion(tasks) + '%' },
         { label: 'Event tasks', value: tasks.length },
@@ -91,7 +84,21 @@ export default function EventsPreview({ data }: PreviewProps) {
         </Section>
       </div>
       <Section title="Event tasks"><TaskRows data={data} tasks={tasks} /></Section>
-    </> : <Section title="Event overview">
+    </>
+  if (override) return operationsPanel
+
+  return <div className="space-y-5">
+    <Link className={linkStyle} to={paths.events}>← Events</Link>
+    <PageHeader title={event.name} description={dateLabel(event.date)} actions={<Badge variant="primary">{stage}</Badge>} />
+    <nav aria-label="Event detail" className="flex flex-wrap gap-2 border-b border-gray-200">
+      <button type="button" className={toggleStyle(!operations && !finance && !procurement && !logistics && !analytics)} aria-pressed={!operations && !finance && !procurement && !logistics && !analytics} onClick={() => setParams({})}>Overview</button>
+      <button type="button" className={toggleStyle(operations)} aria-pressed={operations} onClick={() => setParams({ tab: 'operations' })}>Operations</button>
+      {extended && <button type="button" className={toggleStyle(finance)} aria-pressed={finance} onClick={() => setParams({ tab: 'finance' })}>Finance</button>}
+      {extended && <button type="button" className={toggleStyle(procurement)} aria-pressed={procurement} onClick={() => setParams({ tab: 'procurement' })}>Procurement</button>}
+      {extended && <button type="button" className={toggleStyle(logistics)} aria-pressed={logistics} onClick={() => setParams({ tab: 'logistics' })}>Logistics</button>}
+      {extended && <button type="button" className={toggleStyle(analytics)} aria-pressed={analytics} onClick={() => setParams({ tab: 'analytics' })}>Analytics</button>}
+    </nav>
+    {analytics ? <EventAnalytics data={data} eventId={event.id} /> : logistics ? <LogisticsOverview data={data} eventId={event.id} /> : procurement ? <ProcurementOverview data={data} eventId={event.id} /> : finance ? <FinanceOverview data={data} eventId={event.id} /> : operations ? operationsPanel : <Section title="Event overview">
       <p className="text-sm text-gray-700">{stage} · {departments.length} departments · {staff.length} assigned staff</p>
       <button className={linkStyle + ' mt-3 text-sm'} onClick={() => setParams({ tab: 'operations' })}>View event operations</button>
     </Section>}

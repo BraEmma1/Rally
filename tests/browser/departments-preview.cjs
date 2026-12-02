@@ -10,8 +10,8 @@ const { chromium } = require('playwright-core')
 const { launchBrowser } = require('./launch.cjs')
 
 const mode = process.argv[2] || '--test'
-assert.ok(['--test', '--review', '--operations', '--finance', '--procurement', '--logistics', '--analytics', '--disabled', '--production'].includes(mode), 'Unknown preview test mode')
-const ports = { '--test': 5237, '--production': 5238, '--disabled': 5239, '--operations': 5240, '--review': 5241, '--finance': 5242, '--procurement': 5243, '--logistics': 5244, '--analytics': 5245 }
+assert.ok(['--test', '--review', '--operations', '--finance', '--procurement', '--logistics', '--analytics', '--unified', '--disabled', '--production'].includes(mode), 'Unknown preview test mode')
+const ports = { '--test': 5237, '--production': 5238, '--disabled': 5239, '--operations': 5240, '--review': 5241, '--finance': 5242, '--procurement': 5243, '--logistics': 5244, '--analytics': 5245, '--unified': 5246 }
 const port = ports[mode]
 const base = 'http://127.0.0.1:' + port
 const api = 'http://localhost:54321'
@@ -25,6 +25,19 @@ const output = process.env.SHOTS_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'r
 const checks = []
 const capture = []
 const writes = []
+const liveWrites = []
+const unifiedFixture = ['--unified', '--disabled', '--review', '--production'].includes(mode)
+const liveEvent = (id, name, org = 'review-shell-alpha') => ({
+  id, name, organization_id: org, description: 'Live API fixture description', location: 'Accra',
+  start_date: '2099-03-01', end_date: '2099-03-01', start_time: null, end_time: null, timezone: 'Africa/Accra',
+  image_url: '', capacity: 200, status: 'upcoming', visibility: 'published', archived_at: null,
+  created_by: uid, created_at: '2026-01-01', published_at: '2026-01-02',
+})
+const liveEvents = [
+  liveEvent('fixture-event-one', 'Live Summit'), liveEvent('fixture-event-two', 'Live Forum'),
+  liveEvent('fixture-event-private', 'Private fixture event'),
+  liveEvent('fixture-event-beta', 'Live Expo', 'review-shell-beta'),
+]
 const shellReadRpcs = new Set([
   'organization_member_directory',
   'organization_event_counts',
@@ -75,8 +88,8 @@ function caller(request) {
   }
 }
 
-async function fixture(pageContext) {
-  await pageContext.addInitScript((session) => {
+async function fixture(pageContext, seedSession = true) {
+  if (seedSession) await pageContext.addInitScript((session) => {
     if (!sessionStorage.getItem('department-browser-fixture')) {
       localStorage.setItem('sb-localhost-auth-token', JSON.stringify(session))
       sessionStorage.setItem('department-browser-fixture', 'seeded')
@@ -88,7 +101,7 @@ async function fixture(pageContext) {
     if (url.origin === base) return intercept.continue()
     if (url.origin !== api) return intercept.abort()
     const method = req.method()
-    if (/sample-department|Technical Support|Only First Organizer|Regional Founders Forum|Accra Events Collective|sample-task-|sample-staff-/i
+    if (/sample-department|Technical Support|Only First Organizer|Regional Founders Forum|Accra Events Collective|sample-event-|sample-organizer-event-|sample-task-|sample-staff-|Order-specific sample follow-up/i
       .test(decodeURIComponent(req.url()) + (req.postData() ?? ''))) {
       writes.push('Synthetic department data in ' + method + ' ' + url.pathname)
       return intercept.abort()
@@ -104,7 +117,25 @@ async function fixture(pageContext) {
     const name = url.pathname.split('/').pop()
     const id = caller(req)
     if (name === 'logout') return intercept.fulfill({ status: 204, headers })
-    if (name === 'token') return respond(testSession(uid2))
+    if (name === 'token') return respond(testSession(url.searchParams.get('grant_type') === 'password' ? uid : uid2))
+    if (unifiedFixture && method === 'POST') {
+      const body = req.postDataJSON() ?? {}
+      if (name === 'can_manage_event') return respond(body.target_event_id !== 'fixture-event-private')
+      if (name === 'account_is_active') return respond(true)
+      if (name === 'event_attendee_page') return respond([{ total_count: body.status_filter === 'confirmed' ? 14 : 0, attendees: [] }])
+      if (name === 'event_activity_counts') return respond([{ registrations: 14, checked_in: 10 }])
+      if (['get_event_registration_counts', 'event_attendee_list', 'event_invitation_list'].includes(name)) return respond([])
+      if (name === 'organization_member_directory') return respond([{
+        user_id: uid, role: 'owner', created_at: '2026-01-01', full_name: 'Live Fixture Member',
+        job_title: 'Organizer', company: 'Fixture Workspace', photo_url: '', is_self: true,
+      }])
+    }
+    if (unifiedFixture && method === 'PATCH' && name === 'events' && url.searchParams.get('id') === 'eq.fixture-event-one') {
+      const body = req.postDataJSON()
+      liveWrites.push({ id: 'fixture-event-one', body })
+      Object.assign(liveEvents[0], body)
+      return intercept.fulfill({ status: 204, headers })
+    }
     if (method === 'POST' && url.pathname === '/rest/v1/rpc/' + name && shellReadRpcs.has(name)) return respond([])
     if (name === 'get_my_organization_access') {
       return respond(id ? [
@@ -117,6 +148,8 @@ async function fixture(pageContext) {
       const rows = name === 'user_accounts' ? [{ user_id: id, account_type: 'organizer', status: 'active' }]
         : name === 'profiles' ? [{ id, full_name: id === uid2 ? 'Second Fixture Organizer' : 'Fixture Organizer',
             email: 'fixture@example.test', photo_url: '', job_title: 'Organizer', company: 'Shell Fixture' }]
+        : unifiedFixture && name === 'events' ? liveEvents.filter((row) => [...url.searchParams].every(([key, value]) =>
+            !value.startsWith('eq.') || String(row[key]) === value.slice(3)))
         : []
       return respond(single ? rows[0] ?? null : rows)
     }
@@ -125,9 +158,9 @@ async function fixture(pageContext) {
   })
 }
 
-async function open(width, height, pathname = route) {
+async function open(width, height, pathname = route, seedSession = true) {
   const context = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' })
-  await fixture(context)
+  await fixture(context, seedSession)
   const page = await context.newPage()
   page.on('pageerror', (error) => errors.push(error.message))
   await page.goto(base + pathname, { waitUntil: 'domcontentloaded' })
@@ -422,8 +455,8 @@ async function interactions() {
 }
 
 async function operationsInteractions() {
-  const { context, page } = await open(1440, 1000, '/organizer')
-  await main(page).getByRole('link', { name: 'Open Demo Mode', exact: true }).click()
+  const { context, page } = await open(1440, 1000, demoRoute)
+
   await page.waitForURL(base + operationsRoute)
   const navigation = (name) => page.getByRole('navigation', { name: 'Demo workspace' }).getByRole('link', { name, exact: true })
   const link = (name) => main(page).getByRole('link', { name, exact: true })
@@ -549,16 +582,15 @@ async function operationsInteractions() {
   assert.equal(await readMetric('Total tasks'), 30)
   await page.getByRole('link', { name: 'Exit demo', exact: true }).click()
   await page.waitForURL(base + '/organizer')
-  await main(page).getByRole('link', { name: 'Open Demo Mode', exact: true }).waitFor()
-  assert.equal(await page.getByText('Sample data', { exact: true }).count(), 0)
+  await main(page).getByRole('region', { name: 'Sample operations summary' }).waitFor()
   assert.deepEqual(writes, [])
   assert.deepEqual(errors, [])
   done('mobile navigation and scrollable board, reset, no observed backend writes or page errors')
   await context.close()
 }
 async function financeInteractions() {
-  const { context, page } = await open(1440, 1000, '/organizer')
-  await main(page).getByRole('link', { name: 'Open Demo Mode', exact: true }).click()
+  const { context, page } = await open(1440, 1000, demoRoute)
+
   const workspace = (name) => page.getByRole('navigation', { name: 'Demo workspace' }).getByRole('link', { name, exact: true })
   const section = (name) => page.getByRole('navigation', { name: 'Finance sections' }).getByRole('link', { name, exact: true })
   const identity = page.getByLabel('Viewing as')
@@ -708,8 +740,8 @@ async function financeInteractions() {
   await context.close()
 }
 async function procurementInteractions() {
-  const { page, context } = await open(1440, 1000, '/organizer')
-  await main(page).getByRole('link', { name: 'Open Demo Mode', exact: true }).click()
+  const { page, context } = await open(1440, 1000, demoRoute)
+
   const workspace = (name) => page.getByRole('navigation', { name: 'Demo workspace' }).getByRole('link', { name, exact: true })
   const section = (name) => page.getByRole('navigation', { name: 'Procurement sections' }).getByRole('link', { name, exact: true })
   const anchor = (name) => main(page).getByRole('link', { name, exact: true })
@@ -880,8 +912,8 @@ async function procurementInteractions() {
   await context.close()
 }
 async function logisticsInteractions() {
-  const { page, context } = await open(1440, 1000, '/organizer')
-  await main(page).getByRole('link', { name: 'Open Demo Mode', exact: true }).click()
+  const { page, context } = await open(1440, 1000, demoRoute)
+
   const workspace = (name) => page.getByRole('navigation', { name: 'Demo workspace' }).getByRole('link', { name, exact: true })
   const section = (name) => page.getByRole('navigation', { name: 'Logistics sections' }).getByRole('link', { name, exact: true })
   const link = (name) => main(page).getByRole('link', { name, exact: true })
@@ -1058,8 +1090,8 @@ async function logisticsInteractions() {
   await context.close()
 }
 async function analyticsInteractions() {
-  const { page, context } = await open(1440, 1000, '/organizer')
-  await main(page).getByRole('link', { name: 'Open Demo Mode', exact: true }).click()
+  const { page, context } = await open(1440, 1000, demoRoute)
+
   const workspace = (name) => page.getByRole('navigation', { name: 'Demo workspace' }).getByRole('link', { name, exact: true })
   const section = (name) => page.getByRole('navigation', { name: 'Analytics sections' }).getByRole('link', { name, exact: true })
   const analyticsNav = () => workspace('Analytics & Reports').click()
@@ -1220,6 +1252,121 @@ async function analyticsInteractions() {
   done('event tab, seven report previews, filtered CSV, print layout, mobile preview and shared reset')
   await context.close()
 }
+async function unifiedInteractions() {
+  const { page, context } = await open(1440, 1000, '/login', false)
+  const navigation = (name) => page.locator('aside').getByRole('link', { name, exact: true })
+  const link = (name) => main(page).getByRole('link', { name, exact: true })
+  const eventTabs = () => main(page).getByRole('navigation', { name: 'Sample event features' })
+  const scenario = () => main(page).getByRole('region', { name: 'Sample event scenario' })
+  const task = 'Order-specific sample follow-up'
+
+  await page.getByLabel('Email', { exact: true }).fill('fixture@example.test')
+  await page.getByLabel('Password', { exact: true }).fill('fixture-password')
+  await button(page, 'Sign in').click()
+  await page.waitForURL(base + '/organizer')
+  await main(page).getByRole('region', { name: 'Sample operations summary' }).waitFor()
+  for (const name of ['Dashboard', 'Events', 'People', 'Partners', 'Team', 'Departments', 'Tasks', 'My Tasks', 'Approvals',
+    'Finance', 'Procurement', 'Logistics', 'Analytics & Reports', 'My Invitations', 'Settings']) {
+    assert.equal(await navigation(name).count(), 1)
+  }
+  await navigation('Events').click()
+  assert.equal(await link('Ghana Business and Innovation Summit').count(), 0)
+  await main(page).getByRole('link', { name: /^Live Summit/ }).click()
+  await heading(page, 'Live Summit').waitFor()
+  await main(page).getByRole('link', { name: 'Edit event', exact: true }).first().click()
+  await page.getByLabel('Event name', { exact: false }).fill('Live Summit updated')
+  await button(page, 'Save changes').click()
+  await heading(page, 'Live Summit updated').waitFor()
+  assert.equal(liveWrites.length, 1)
+  assert.equal(liveWrites[0].body.name, 'Live Summit updated')
+  for (const name of ['Overview', 'Registrations', 'Check-in', 'Attendees', 'Networking', 'Agenda', 'Speakers', 'Exhibitors', 'Partners', 'Invitations']) {
+    await button(main(page), name).first().waitFor()
+  }
+
+  for (const name of ['Operations', 'Finance', 'Procurement', 'Logistics', 'Analytics']) {
+    await eventTabs().getByRole('button', { name, exact: true }).click()
+    await scenario().getByText('Ghana Business and Innovation Summit', { exact: true }).first().waitFor()
+    await heading(page, 'Live Summit updated').waitFor()
+  }
+  await button(main(page), 'Overview').click()
+  await scenario().waitFor({ state: 'detached' })
+  await main(page).getByText('Live API fixture description', { exact: true }).first().waitFor()
+  await navigation('Events').click()
+  await main(page).getByRole('link', { name: /^Live Forum/ }).click()
+  await eventTabs().getByRole('button', { name: 'Operations' }).click()
+  await scenario().getByText('City Makers Market', { exact: true }).first().waitFor()
+  await page.goto(base + '/organizer/events/fixture-event-private?tab=finance', { waitUntil: 'domcontentloaded' })
+  await heading(page, "You don't manage this event").waitFor()
+  assert.equal(await eventTabs().count(), 0)
+  done('standard login, live Events and update, original tabs, isolated event scenarios and denied event access')
+
+  await navigation('Team').click()
+  await heading(page, 'Team').waitFor()
+  await main(page).getByText('Live Fixture Member', { exact: false }).first().waitFor()
+  await button(main(page), 'Invite someone').first().waitFor()
+  await link('Sample staffing').click()
+  await main(page).getByLabel('Search staff').fill('Akosua')
+  await link('Akosua Boateng').click()
+  await heading(page, 'Akosua Boateng').waitFor()
+  await link('Technical Production').waitFor()
+  assert.equal(await main(page).getByText('Live Fixture Member', { exact: false }).count(), 0)
+  await link('Organization members').click()
+  await main(page).getByText('Live Fixture Member', { exact: false }).first().waitFor()
+  done('live Team membership and invitations alongside clearly labeled sample staffing')
+
+  await navigation('Events').click()
+  await main(page).getByRole('link', { name: /^Live Summit updated/ }).click()
+  await eventTabs().getByRole('button', { name: 'Operations' }).click()
+  await scenario().getByText('Ghana Business and Innovation Summit', { exact: true }).first().waitFor()
+  await navigation('Tasks').click()
+  await button(page, 'Create task').click()
+  const form = dialog(page, 'Create task')
+  await form.getByLabel('Task title').fill(task)
+  await form.getByLabel('Description and instructions').fill('Temporary event scenario only.')
+  await form.getByLabel('Assignee').selectOption('sample-person-nadia')
+  await form.getByLabel('Event').selectOption('sample-event-forum')
+  await form.getByRole('button', { name: 'Create task' }).click()
+  await heading(page, task).waitFor()
+  await link('Ghana Business and Innovation Summit').click()
+  await page.waitForURL(base + '/organizer/events/fixture-event-one?tab=operations')
+  await scenario().getByRole('link', { name: task, exact: true }).first().click()
+  await button(page, 'Start task').click()
+  await button(page, 'Submit for review').click()
+  const submission = dialog(page, 'Submit work for review')
+  await submission.getByLabel('Submitted work description').fill('Scenario report is ready.')
+  await submission.getByRole('button', { name: 'Send for review' }).click()
+  await main(page).getByLabel('Viewing as').selectOption('sample-person-jordan')
+  await navigation('Approvals').click()
+  await link(task).click()
+  await button(page, 'Approve').click()
+  await main(page).getByText('Approved', { exact: true }).first().waitFor()
+  assert.equal(liveWrites.length, 1)
+
+  await page.setViewportSize({ width: 320, height: 820 })
+  await button(page, 'More menu').click()
+  const menu = dialog(page, 'Organizer menu')
+  const analyticsLink = menu.getByRole('link', { name: 'Analytics & Reports', exact: true })
+  await analyticsLink.waitFor()
+  assert.equal(await analyticsLink.count(), 1)
+  await menu.getByRole('link', { name: 'Finance', exact: true }).click()
+  await heading(page, 'Financial Overview').waitFor()
+  await overflow(page, 'unified finance mobile')
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  const switcher = page.getByRole('button', { name: /Switch workspace.*Review Workspace Alpha/ }).first()
+  await switcher.click()
+  await page.getByText('Review Workspace Beta', { exact: true }).first().click()
+  await page.getByRole('button', { name: /Switch workspace.*Review Workspace Beta/ }).first().waitFor()
+  await navigation('Tasks').click()
+  await heading(page, 'Tasks').waitFor()
+  await main(page).getByLabel('Search tasks').fill(task)
+  assert.equal(await link(task).count(), 0)
+  await button(page, 'Reset demo').click()
+  await main(page).getByLabel('Viewing as').waitFor()
+  assert.deepEqual(writes, [])
+  assert.deepEqual(errors, [])
+  done('task and real event linkage, mobile destinations, workspace isolation and no synthetic backend writes')
+  await context.close()
+}
 function verifyProductionAssets() {
   const root = path.resolve('dist/assets')
   const scripts = fs.readdirSync(root).filter((name) => /\.m?js$/.test(name))
@@ -1246,15 +1393,15 @@ async function mainTest() {
     browser = await chromium.launch(process.env.CHROME_PATH
       ? { executablePath: process.env.CHROME_PATH, headless: false }
       : { channel: 'chrome', headless: false })
-    const { page } = await open(1440, 1000, operationsRoute)
-    await heading(page, 'Operations Overview').waitFor()
-    console.log('Local fixture review is open at ' + base + operationsRoute + '. Close the browser to stop the preview.')
+    const { page } = await open(1440, 1000, '/organizer')
+    await main(page).getByRole('region', { name: 'Sample operations summary' }).waitFor()
+    console.log('Local fixture review is open at ' + base + '/organizer' + '. Close the browser to stop the preview.')
     await new Promise((resolve) => { browser.once('disconnected', resolve); page.once('close', resolve) })
     return
   }
 
   browser = await launchBrowser()
-  if (mode === '--disabled' || mode === '--production') {
+  if (mode === '--production') {
     const { context, page } = await open(1440, 1000)
     await page.waitForURL(base + '/organizer')
     await page.getByRole('link', { name: 'Team', exact: true }).waitFor()
@@ -1263,7 +1410,7 @@ async function mainTest() {
     await page.setViewportSize({ width: 320, height: 820 })
     await button(page, 'More menu').click()
     assert.equal(await dialog(page, 'Organizer menu').getByRole('link', { name: 'Departments', exact: true }).count(), 0)
-    for (const name of ['Operations Overview', 'Tasks', 'My Tasks', 'Approvals']) {
+    for (const name of ['Operations Overview', 'Tasks', 'My Tasks', 'Approvals', 'Finance', 'Procurement', 'Logistics', 'Analytics & Reports']) {
       assert.equal(await page.getByRole('link', { name, exact: true }).count(), 0)
     }
     if (mode === '--production') {
@@ -1273,13 +1420,18 @@ async function mainTest() {
         await page.waitForURL(base + '/organizer')
       }
     }
-    for (const path of ['/organizer/operations', '/organizer/tasks', '/organizer/my-tasks', '/organizer/approvals', '/organizer/events/sample/sample-event-forum']) {
+    for (const path of ['/organizer/operations', '/organizer/tasks', '/organizer/my-tasks', '/organizer/approvals', '/organizer/events/sample/sample-event-forum', '/organizer/finance', '/organizer/procurement', '/organizer/logistics', '/organizer/analytics', '/organizer/team/sample/sample-person-nadia']) {
       await page.goto(base + path, { waitUntil: 'domcontentloaded' })
       await page.waitForURL(base + '/organizer')
     }
+    await page.goto(base + '/organizer/events/fixture-event-one?tab=finance', { waitUntil: 'domcontentloaded' })
+    await heading(page, 'Live Summit').waitFor()
+    assert.equal(await main(page).getByRole('navigation', { name: 'Sample event features' }).count(), 0)
     if (mode === '--production') verifyProductionAssets()
     done(mode + ' excludes the direct route and desktop and mobile links')
     await context.close()
+  } else if (mode === '--unified' || mode === '--disabled') {
+    await unifiedInteractions()
   } else if (mode === '--analytics') {
     await analyticsInteractions()
   } else if (mode === '--logistics') {

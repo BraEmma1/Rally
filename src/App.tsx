@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
-import { demoEntryEnabled, demoPath, departmentPreviewEnabled, departmentsPath, operationsPreviewEnabled } from '@/lib/departmentPreview'
+import { demoEntryEnabled, demoPath, departmentPreviewEnabled, departmentsPath, unifiedOrganizerEnabled } from '@/lib/departmentPreview'
 import {
   OrganizerProvider,
   useOrganizer,
@@ -210,15 +210,15 @@ function OrganizerInvitationsEntry() {
 }
 
 const DemoWorkspace = demoEntryEnabled ? lazy(() => import('@/preview/DemoWorkspace')) : null
-const OperationsPage = operationsPreviewEnabled ? lazy(() => import('@/preview/OperationsPreview')) : null
-
-function OrganizerEventsIndex() {
-  const [params] = useSearchParams()
-  return OperationsPage && params.get('view') !== 'workspace'
-    ? <Suspense fallback={<Spinner size="lg" />}><OperationsPage module="events" /></Suspense>
-    : <EventsListPage />
-}
-
+const UnifiedSampleScope = unifiedOrganizerEnabled ? lazy(() => import('@/preview/departments/DepartmentScope')) : null
+const UnifiedModule = unifiedOrganizerEnabled
+  ? lazy(() => import('@/preview/UnifiedOrganizer').then((module) => ({ default: module.UnifiedModule }))) : null
+const UnifiedDashboard = unifiedOrganizerEnabled
+  ? lazy(() => import('@/preview/UnifiedOrganizer').then((module) => ({ default: module.UnifiedDashboard }))) : null
+const UnifiedTeam = unifiedOrganizerEnabled
+  ? lazy(() => import('@/preview/UnifiedOrganizer').then((module) => ({ default: module.UnifiedTeam }))) : null
+const UnifiedEventDetail = unifiedOrganizerEnabled
+  ? lazy(() => import('@/preview/UnifiedOrganizer').then((module) => ({ default: module.UnifiedEventDetail }))) : null
 const DepartmentPreviewPage = departmentPreviewEnabled
   ? lazy(() => import('@/preview/departments/DepartmentPage'))
   : null
@@ -238,8 +238,7 @@ export default function App() {
   const signedIn = session && !isRecovery
   const home = accountHomePath(account)
 
-  return (
-    <OrganizerProvider>
+  const routes = (
       <Routes>
       <Route path="/" element={signedIn ? <Navigate to={home} replace /> : <MarketingHomePage />} />
       {/* `session && !isRecovery` throughout: during recovery a session exists,
@@ -344,11 +343,11 @@ export default function App() {
           </ProtectedRoute>
         }
       >
-        <Route path="/organizer" element={<OrganizerDashboardPage />} />
-        <Route path="/organizer/events" element={<OrganizerEventsIndex />} />
+        <Route path="/organizer" element={UnifiedDashboard ? <Suspense fallback={<FullPageSpinner />}><UnifiedDashboard /></Suspense> : <OrganizerDashboardPage />} />
+        <Route path="/organizer/events" element={<EventsListPage />} />
         {/* Ordered before :id so "new" is not read as an event id. */}
         <Route path="/organizer/events/new" element={<EventFormPage />} />
-        <Route path="/organizer/events/:id" element={<OrganizerEventDetailPage />} />
+        <Route path="/organizer/events/:id" element={UnifiedEventDetail ? <Suspense fallback={<FullPageSpinner />}><UnifiedEventDetail /></Suspense> : <OrganizerEventDetailPage />} />
         <Route path="/organizer/events/:id/edit" element={<EventFormPage />} />
         {/* The partner workspace. Nested under the event because a partnership
             only exists in one event's context, and `:id` rather than `:eventId`
@@ -360,15 +359,20 @@ export default function App() {
         <Route path="/organizer/people" element={<PeoplePage />} />
         <Route path="/organizer/partners" element={<PartnersPage />} />
         <Route path="/organizer/partners/:partnerId" element={<OrganizationPartnerPage />} />
-        {OperationsPage ? <>
-          <Route path="/organizer/team/:personId?" element={<Suspense fallback={<Spinner />}><OperationsPage module="team" /></Suspense>} />
-          <Route path="/organizer/operations" element={<Suspense fallback={<Spinner />}><OperationsPage module="overview" /></Suspense>} />
-          <Route path="/organizer/tasks/:taskId?" element={<Suspense fallback={<Spinner />}><OperationsPage module="tasks" /></Suspense>} />
-          <Route path="/organizer/my-tasks/:personalTaskId?" element={<Suspense fallback={<Spinner />}><OperationsPage module="mine" /></Suspense>} />
-          <Route path="/organizer/approvals/:submissionId?" element={<Suspense fallback={<Spinner />}><OperationsPage module="approvals" /></Suspense>} />
-          <Route path="/organizer/events/sample/:sampleEventId" element={<Suspense fallback={<Spinner />}><OperationsPage module="events" /></Suspense>} />
-        </> : <Route path="/organizer/team" element={<TeamPage />} />}
-        {DepartmentPreviewPage && (
+        <Route path="/organizer/team" element={UnifiedTeam ? <Suspense fallback={<Spinner />}><UnifiedTeam /></Suspense> : <TeamPage />} />
+        {UnifiedTeam && <Route path="/organizer/team/sample/:personId"
+          element={<Suspense fallback={<Spinner />}><UnifiedTeam /></Suspense>} />}
+        {UnifiedModule && ([
+          ['operations', 'operations'], ['tasks/:taskId?', 'tasks'], ['my-tasks/:personalTaskId?', 'mine'],
+          ['approvals/:submissionId?', 'approvals'], ['events/sample/:sampleEventId', 'eventScenario'],
+          ['finance/:financeSection?', 'finance'], ['procurement/:procurementSection?', 'procurement'],
+          ['logistics/:logisticsSection?', 'logistics'], ['analytics/:analyticsSection?', 'analytics'],
+          ['departments/:departmentId?', 'departments'],
+        ] as const).map(([path, module]) => (
+          <Route key={path} path={'/organizer/' + path}
+            element={<Suspense fallback={<Spinner />}><UnifiedModule module={module} /></Suspense>} />
+        ))}
+        {DepartmentPreviewPage && !UnifiedModule && (
           <Route path={departmentsPath + '/:departmentId?'}
             element={<Suspense fallback={<Spinner size="lg" />}><DepartmentPreviewPage /></Suspense>} />
         )}
@@ -495,6 +499,11 @@ export default function App() {
         }
       />
       </Routes>
-    </OrganizerProvider>
   )
+
+  return <OrganizerProvider>
+    {UnifiedSampleScope && signedIn ? <Suspense fallback={<FullPageSpinner />}>
+      <UnifiedSampleScope operations unified>{routes}</UnifiedSampleScope>
+    </Suspense> : routes}
+  </OrganizerProvider>
 }

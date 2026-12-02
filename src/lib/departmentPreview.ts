@@ -24,9 +24,14 @@ export const departmentPreviewEnabled = import.meta.env.DEV &&
   (previewMode === '1' || previewMode === 'operations') &&
   typeof window !== 'undefined' && isLoopback(window.location.hostname) && usesLocalBackend()
 
-export const operationsPreviewEnabled = departmentPreviewEnabled && previewMode === 'operations'
+export const unifiedOrganizerEnabled = demoEntryEnabled && !(departmentPreviewEnabled && previewMode === '1')
 
 export function workspaceDestination(pathname: string): string {
+  if (unifiedOrganizerEnabled) {
+    const match = /^\/organizer\/(departments|tasks|my-tasks|approvals|finance|procurement|logistics|analytics|operations)(?:\/|$)/.exec(pathname)
+    if (match) return '/organizer/' + match[1]
+    if (pathname.startsWith('/organizer/team/sample')) return '/organizer/team'
+  }
   if (departmentPreviewEnabled && (pathname === departmentsPath || pathname.startsWith(departmentsPath + '/'))) {
     return departmentsPath
   }

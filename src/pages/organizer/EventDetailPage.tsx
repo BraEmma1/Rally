@@ -204,9 +204,14 @@ function DetailRow({
   )
 }
 
-export default function EventDetailPage() {
+interface EventExtension {
+  tabs: readonly { key: string; label: string }[]
+  render: (eventId: string, organizationId: string, tab: string) => ReactNode
+}
+
+export default function EventDetailPage({ extension }: { extension?: EventExtension }) {
   const { id } = useParams<{ id: string }>()
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const { loading: orgLoading, memberships } = useOrganizer()
   // Event-scoped, not the organization role: an owner or admin manages every
   // event, a manager only the ones assigned to them. Nothing below is loaded or
@@ -221,7 +226,18 @@ export default function EventDetailPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [tab, setTab] = useState<Tab>(() => initialTab(searchParams.get('tab')))
+  const [nativeTab, setNativeTab] = useState<Tab>(() => initialTab(searchParams.get('tab')))
+  const extraTab = event?.organization_id ? extension?.tabs.find((item) => item.key === searchParams.get('tab'))?.key : undefined
+  const tab = extraTab ?? nativeTab
+
+  function setTab(next: Tab) {
+    setNativeTab(next)
+    if (extraTab) {
+      const params = new URLSearchParams(searchParams)
+      params.delete('tab')
+      setSearchParams(params, { replace: true })
+    }
+  }
 
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviting, setInviting] = useState(false)
@@ -524,6 +540,20 @@ export default function EventDetailPage() {
           ))}
         </div>
       </div>
+
+      {extension && event.organization_id && (
+        <nav aria-label="Sample event features" className="flex flex-wrap items-center gap-1 rounded-lg border border-primary-100 bg-primary-50 p-2">
+          <span className="px-2 text-xs font-semibold text-primary-800">Sample features</span>
+          {extension.tabs.map((item) => <button key={item.key} type="button" aria-pressed={tab === item.key}
+            className={cn('rounded-md px-3 py-2 text-sm font-medium', tab === item.key ? 'bg-white text-primary-700' : 'text-gray-700 hover:bg-white')}
+            onClick={() => {
+              const params = new URLSearchParams(searchParams)
+              params.set('tab', item.key)
+              setSearchParams(params)
+            }}>{item.label}</button>)}
+        </nav>
+      )}
+      {extraTab && event.organization_id && extension?.render(event.id, event.organization_id, extraTab)}
 
       {tab === 'overview' && (
         <div className="space-y-4">
