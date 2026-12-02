@@ -33,7 +33,8 @@ import {
 } from '@/components/workspace/WorkspaceSwitcher'
 import { cn } from '@/lib/utils'
 import { workspaceScopeKey } from '@/lib/workspaces'
-import { departmentPreviewEnabled, departmentsPath, workspaceDestination } from '@/lib/departmentPreview'
+import { departmentPreviewEnabled, departmentsPath, operationsPreviewEnabled, workspaceDestination } from '@/lib/departmentPreview'
+import { operationsNav } from '@/lib/operationsNav'
 import { LoadingState } from '@/components/ui/States'
 
 const DepartmentScope = departmentPreviewEnabled
@@ -169,14 +170,14 @@ export default function OrganizerLayout() {
 
   const outlet = <Outlet key={workspaceScopeKey(location.pathname, organization?.id ?? null)} />
 
-  const nav = (onNavigate?: () => void) => (
+  const nav = (items: { to: string; label: string; icon: typeof Users; end?: boolean }[]) => (
     <nav className="space-y-1">
-      {navItems.map((item) => (
+      {items.map((item) => (
         <NavLink
           key={item.to}
           to={item.to}
           end={item.end}
-          onClick={onNavigate}
+          aria-label={sidebarCollapsed ? item.label : undefined}
           title={sidebarCollapsed ? item.label : undefined}
           className={({ isActive }) =>
             cn(
@@ -236,7 +237,10 @@ export default function OrganizerLayout() {
           <WorkspaceMenu collapsed={sidebarCollapsed} />
         </div>
 
-        <div className={cn('flex-1 py-4', sidebarCollapsed ? 'px-2' : 'px-3')}>{nav()}</div>
+        <div className={cn('min-h-0 flex-1 overflow-y-auto py-4', sidebarCollapsed ? 'px-2' : 'px-3')}>{operationsPreviewEnabled ? operationsNav.map((group) => <div key={group.label} className="mb-4">
+          {!sidebarCollapsed && <p className="mb-1 px-3 text-xs font-semibold uppercase tracking-wide text-gray-500">{group.label}</p>}
+          {nav(group.items)}
+        </div>) : nav(navItems)}</div>
 
         <div className="border-t border-gray-200 p-3">
           {/* Context switch back to the attendee experience — not an account

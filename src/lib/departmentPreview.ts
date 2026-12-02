@@ -14,9 +14,13 @@ function usesLocalBackend() {
   }
 }
 
+const previewMode = import.meta.env.VITE_RALLY_DEPARTMENTS_PREVIEW
+
 export const departmentPreviewEnabled = import.meta.env.DEV &&
-  import.meta.env.VITE_RALLY_DEPARTMENTS_PREVIEW === '1' &&
+  (previewMode === '1' || previewMode === 'operations') &&
   typeof window !== 'undefined' && isLoopback(window.location.hostname) && usesLocalBackend()
+
+export const operationsPreviewEnabled = departmentPreviewEnabled && previewMode === 'operations'
 
 export function workspaceDestination(pathname: string): string {
   if (departmentPreviewEnabled && (pathname === departmentsPath || pathname.startsWith(departmentsPath + '/'))) {
