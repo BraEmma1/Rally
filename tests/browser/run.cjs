@@ -25,6 +25,7 @@ const SUITES = [
   'event-manager-access.cjs',
   'event-capacity-counts.cjs',
   'workspace-switcher.cjs',
+  'auth-session-sync.cjs',
   'partnership-packages.cjs',
   'partner-package-selection.cjs',
   'organization-partners.cjs',
