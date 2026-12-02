@@ -185,3 +185,16 @@ What this does and does not mean:
   above).
 - Production was not inspected, and nothing here says whether production has
   this migration.
+
+### B01 Department Management
+
+`20261202000000_department_management.sql` adds department, member, and event assignment
+tables with organization-scoped foreign keys. Existing memberships and events remain
+the source records.
+
+The authenticated API grants SELECT on the three tables under RLS. Owners and admins
+can read the full directory. Event managers can read departments linked to events
+they manage and those event assignments. `change_organization_department(uuid, uuid,
+text, jsonb)` is the authenticated write RPC, restricted to active organization
+owners and admins. The frontend uses `VITE_RALLY_LIVE_DEPARTMENTS` as an opt-in after
+migration application and verification.

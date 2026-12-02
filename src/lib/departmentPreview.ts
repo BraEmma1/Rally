@@ -1,6 +1,8 @@
 import { pathAfterSwitch } from './workspaces'
 
 export const departmentsPath = '/organizer/departments'
+export const liveDepartmentsEnabled = import.meta.env.VITE_RALLY_LIVE_DEPARTMENTS === '1'
+export const sampleDepartmentsPath = liveDepartmentsEnabled ? '/organizer/sample-departments' : departmentsPath
 
 function isLoopback(hostname: string) {
   return ['localhost', '127.0.0.1', '[::1]'].includes(hostname)
@@ -27,8 +29,9 @@ export const departmentPreviewEnabled = import.meta.env.DEV &&
 export const unifiedOrganizerEnabled = demoEntryEnabled && !(departmentPreviewEnabled && previewMode === '1')
 
 export function workspaceDestination(pathname: string): string {
+  if (liveDepartmentsEnabled && (pathname === departmentsPath || pathname.startsWith(departmentsPath + '/'))) return departmentsPath
   if (unifiedOrganizerEnabled) {
-    const match = /^\/organizer\/(departments|tasks|my-tasks|approvals|finance|procurement|logistics|analytics|operations)(?:\/|$)/.exec(pathname)
+    const match = /^\/organizer\/(departments|sample-departments|tasks|my-tasks|approvals|finance|procurement|logistics|analytics|operations)(?:\/|$)/.exec(pathname)
     if (match) return '/organizer/' + match[1]
     if (pathname.startsWith('/organizer/team/sample')) return '/organizer/team'
   }

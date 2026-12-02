@@ -35,7 +35,7 @@ export interface PreviewEvent {
   id: string
   name: string
   date: string
-  status: 'Upcoming' | 'Live' | 'Completed' | 'Archived'
+  status: 'Upcoming' | 'Live' | 'Completed' | 'Archived' | 'Draft'
 }
 
 export interface DepartmentWorkspace {
@@ -49,9 +49,10 @@ export type DepartmentFields = Pick<Department, 'name' | 'description' | 'respon
 export type DepartmentFilter = 'all' | DepartmentStatus
 
 export type DepartmentChange =
-  | { type: 'save'; id: string; fields: DepartmentFields }
+  | { type: 'save'; id: string; fields: DepartmentFields; create?: boolean }
   | { type: 'status'; id: string; status: DepartmentStatus }
   | { type: 'add-members'; id: string; personIds: string[]; responsibility: string }
+  | { type: 'responsibility'; id: string; personId: string; responsibility: string }
   | { type: 'remove-member'; id: string; personId: string }
   | { type: 'lead'; id: string; personId: string | null }
   | { type: 'add-events'; id: string; eventIds: string[] }
@@ -120,6 +121,10 @@ export function changeDepartments(workspace: DepartmentWorkspace, change: Depart
       }
       break
     }
+    case 'responsibility':
+      next = { ...current, members: current.members.map((row) => row.personId === change.personId
+        ? { ...row, responsibility: change.responsibility.trim() } : row) }
+      break
     case 'remove-member':
       next = {
         ...current,

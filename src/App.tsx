@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
-import { demoEntryEnabled, demoPath, departmentPreviewEnabled, departmentsPath, unifiedOrganizerEnabled } from '@/lib/departmentPreview'
+import { demoEntryEnabled, demoPath, departmentPreviewEnabled, departmentsPath, liveDepartmentsEnabled, sampleDepartmentsPath, unifiedOrganizerEnabled } from '@/lib/departmentPreview'
 import {
   OrganizerProvider,
   useOrganizer,
@@ -219,6 +219,8 @@ const UnifiedTeam = unifiedOrganizerEnabled
   ? lazy(() => import('@/preview/UnifiedOrganizer').then((module) => ({ default: module.UnifiedTeam }))) : null
 const UnifiedEventDetail = unifiedOrganizerEnabled
   ? lazy(() => import('@/preview/UnifiedOrganizer').then((module) => ({ default: module.UnifiedEventDetail }))) : null
+const LiveDepartmentsPage = liveDepartmentsEnabled ? lazy(() => import('@/pages/organizer/DepartmentsPage')) : null
+
 const DepartmentPreviewPage = departmentPreviewEnabled
   ? lazy(() => import('@/preview/departments/DepartmentPage'))
   : null
@@ -367,15 +369,17 @@ export default function App() {
           ['approvals/:submissionId?', 'approvals'], ['events/sample/:sampleEventId', 'eventScenario'],
           ['finance/:financeSection?', 'finance'], ['procurement/:procurementSection?', 'procurement'],
           ['logistics/:logisticsSection?', 'logistics'], ['analytics/:analyticsSection?', 'analytics'],
-          ['departments/:departmentId?', 'departments'],
+          [sampleDepartmentsPath.slice('/organizer/'.length) + '/:departmentId?', 'departments'],
         ] as const).map(([path, module]) => (
           <Route key={path} path={'/organizer/' + path}
             element={<Suspense fallback={<Spinner />}><UnifiedModule module={module} /></Suspense>} />
         ))}
         {DepartmentPreviewPage && !UnifiedModule && (
-          <Route path={departmentsPath + '/:departmentId?'}
+          <Route path={sampleDepartmentsPath + '/:departmentId?'}
             element={<Suspense fallback={<Spinner size="lg" />}><DepartmentPreviewPage /></Suspense>} />
         )}
+        {LiveDepartmentsPage && <Route path={departmentsPath + '/:departmentId?'}
+          element={<Suspense fallback={<Spinner size="lg" />}><LiveDepartmentsPage /></Suspense>} />}
         <Route path="/organizer/settings" element={<OrganizationSettingsPage />} />
       </Route>
 

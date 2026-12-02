@@ -10,9 +10,11 @@ const { chromium } = require('playwright-core')
 const { launchBrowser } = require('./launch.cjs')
 
 const mode = process.argv[2] || '--test'
-assert.ok(['--test', '--review', '--operations', '--finance', '--procurement', '--logistics', '--analytics', '--unified', '--disabled', '--production'].includes(mode), 'Unknown preview test mode')
-const ports = { '--test': 5237, '--production': 5238, '--disabled': 5239, '--operations': 5240, '--review': 5241, '--finance': 5242, '--procurement': 5243, '--logistics': 5244, '--analytics': 5245, '--unified': 5246 }
+assert.ok(['--test', '--review', '--operations', '--finance', '--procurement', '--logistics', '--analytics', '--unified', '--live-departments', '--live-departments-production', '--disabled', '--production'].includes(mode), 'Unknown preview test mode')
+const ports = { '--test': 5237, '--production': 5238, '--disabled': 5239, '--operations': 5240, '--review': 5241, '--finance': 5242, '--procurement': 5243, '--logistics': 5244, '--analytics': 5245, '--unified': 5246, '--live-departments': 5247, '--live-departments-production': 5248 }
 const port = ports[mode]
+const liveDepartmentsFixture = mode.startsWith('--live-departments')
+const production = mode === '--production' || mode === '--live-departments-production'
 const base = 'http://127.0.0.1:' + port
 const api = 'http://localhost:54321'
 const route = '/organizer/departments'
@@ -26,8 +28,17 @@ const checks = []
 const capture = []
 const writes = []
 const liveWrites = []
-const unifiedFixture = ['--unified', '--disabled', '--review', '--production'].includes(mode)
-const liveEvent = (id, name, org = 'review-shell-alpha') => ({
+const unifiedFixture = liveDepartmentsFixture || ['--unified', '--disabled', '--review', '--production'].includes(mode)
+const orgAlpha = liveDepartmentsFixture ? '42000000-0000-4000-8000-000000000011' : 'review-shell-alpha'
+const orgBeta = liveDepartmentsFixture ? '42000000-0000-4000-8000-000000000012' : 'review-shell-beta'
+const liveMember = '42000000-0000-4000-8000-000000000020'
+const departmentEvent = '42000000-0000-4000-8000-000000000030'
+const departmentRows = []
+const departmentMembers = []
+const departmentEvents = []
+const departmentWrites = []
+let departmentApiUnavailable = false
+const liveEvent = (id, name, org = orgAlpha) => ({
   id, name, organization_id: org, description: 'Live API fixture description', location: 'Accra',
   start_date: '2099-03-01', end_date: '2099-03-01', start_time: null, end_time: null, timezone: 'Africa/Accra',
   image_url: '', capacity: 200, status: 'upcoming', visibility: 'published', archived_at: null,
@@ -36,7 +47,8 @@ const liveEvent = (id, name, org = 'review-shell-alpha') => ({
 const liveEvents = [
   liveEvent('fixture-event-one', 'Live Summit'), liveEvent('fixture-event-two', 'Live Forum'),
   liveEvent('fixture-event-private', 'Private fixture event'),
-  liveEvent('fixture-event-beta', 'Live Expo', 'review-shell-beta'),
+  liveEvent('fixture-event-beta', 'Live Expo', orgBeta),
+  ...(liveDepartmentsFixture ? [liveEvent(departmentEvent, 'Live departments event')] : []),
 ]
 const shellReadRpcs = new Set([
   'organization_member_directory',
@@ -51,11 +63,12 @@ const env = {
   ...process.env,
   VITE_SUPABASE_URL: api,
   VITE_SUPABASE_ANON_KEY: 'department-preview-stub',
+  VITE_RALLY_LIVE_DEPARTMENTS: liveDepartmentsFixture ? '1' : '0',
   VITE_RALLY_DEPARTMENTS_PREVIEW: mode === '--test' ? '1' : mode === '--production' ? 'operations' : '0',
 }
 const vite = require.resolve('vite/package.json').replace(/package\.json$/, 'bin/vite.js')
 const server = spawn(process.execPath,
-  [vite, ...(mode === '--production' ? ['preview'] : []), '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+  [vite, ...(production ? ['preview'] : []), '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
   { env, windowsHide: true })
 server.stdout.on('data', (value) => { serverLog += value })
 server.stderr.on('data', (value) => { serverLog += value })
@@ -118,6 +131,48 @@ async function fixture(pageContext, seedSession = true) {
     const id = caller(req)
     if (name === 'logout') return intercept.fulfill({ status: 204, headers })
     if (name === 'token') return respond(testSession(url.searchParams.get('grant_type') === 'password' ? uid : uid2))
+    if (liveDepartmentsFixture && method === 'GET' && name.startsWith('organization_department')) {
+      if (departmentApiUnavailable) return intercept.fulfill({ status: 404, headers, json: { code: 'PGRST205', message: 'Department schema unavailable' } })
+      const rows = name === 'organization_departments' ? departmentRows : name === 'organization_department_members' ? departmentMembers : departmentEvents
+      return respond(rows.filter((row) => url.searchParams.get('organization_id') === 'eq.' + row.organization_id))
+    }
+    if (liveDepartmentsFixture && name === 'change_organization_department' && method === 'POST') {
+      const body = req.postDataJSON()
+      departmentWrites.push(body)
+      const { p_organization_id: org, p_department_id: id, p_action: action, p_payload: fields } = body
+      assert.match(id, /^[a-f0-9-]{36}$/)
+      assert.equal(org, orgAlpha)
+      const current = departmentRows.find((row) => row.id === id && row.organization_id === org)
+      if (action === 'create') {
+        if (fields.name === 'Concurrent duplicate') return intercept.fulfill({ status: 409, headers,
+          json: { code: '23505', message: 'organization_departments_org_name_unique' } })
+        departmentRows.push({ ...fields, id, organization_id: org, archived_at: null })
+      } else {
+        assert.ok(current, 'write must target a previously loaded live department')
+        if (action === 'edit') Object.assign(current, fields)
+        if (action === 'archive' || action === 'restore') current.archived_at = action === 'archive' ? '2026-12-02' : null
+        if (action === 'add-members') {
+          assert.deepEqual(fields.personIds, [liveMember])
+          departmentMembers.push({ organization_id: org, department_id: id, user_id: liveMember, responsibility: fields.responsibility, is_lead: false })
+        }
+        if (action === 'responsibility' || action === 'lead' || action === 'remove-member') {
+          assert.equal(fields.personId, liveMember)
+          const member = departmentMembers.find((row) => row.department_id === id)
+          if (action === 'responsibility') member.responsibility = fields.responsibility
+          if (action === 'lead') member.is_lead = true
+          if (action === 'remove-member') departmentMembers.splice(departmentMembers.indexOf(member), 1)
+        }
+        if (action === 'add-events') {
+          assert.deepEqual(fields.eventIds, [departmentEvent])
+          departmentEvents.push({ organization_id: org, department_id: id, event_id: departmentEvent })
+        }
+        if (action === 'remove-event') {
+          assert.equal(fields.eventId, departmentEvent)
+          departmentEvents.splice(departmentEvents.findIndex((row) => row.department_id === id), 1)
+        }
+      }
+      return intercept.fulfill({ status: 204, headers })
+    }
     if (unifiedFixture && method === 'POST') {
       const body = req.postDataJSON() ?? {}
       if (name === 'can_manage_event') return respond(body.target_event_id !== 'fixture-event-private')
@@ -126,7 +181,7 @@ async function fixture(pageContext, seedSession = true) {
       if (name === 'event_activity_counts') return respond([{ registrations: 14, checked_in: 10 }])
       if (['get_event_registration_counts', 'event_attendee_list', 'event_invitation_list'].includes(name)) return respond([])
       if (name === 'organization_member_directory') return respond([{
-        user_id: uid, role: 'owner', created_at: '2026-01-01', full_name: 'Live Fixture Member',
+        user_id: liveDepartmentsFixture ? liveMember : uid, role: 'owner', created_at: '2026-01-01', full_name: 'Live Fixture Member',
         job_title: 'Organizer', company: 'Fixture Workspace', photo_url: '', is_self: true,
       }])
     }
@@ -139,8 +194,8 @@ async function fixture(pageContext, seedSession = true) {
     if (method === 'POST' && url.pathname === '/rest/v1/rpc/' + name && shellReadRpcs.has(name)) return respond([])
     if (name === 'get_my_organization_access') {
       return respond(id ? [
-        organization('review-shell-alpha', 'Review Workspace Alpha', id),
-        ...(id === uid ? [organization('review-shell-beta', 'Review Workspace Beta', id)] : []),
+        organization(orgAlpha, 'Review Workspace Alpha', id),
+        ...(id === uid ? [organization(orgBeta, 'Review Workspace Beta', id)] : []),
       ] : [])
     }
     if (method === 'GET') {
@@ -1367,6 +1422,98 @@ async function unifiedInteractions() {
   done('task and real event linkage, mobile destinations, workspace isolation and no synthetic backend writes')
   await context.close()
 }
+async function liveDepartmentInteractions() {
+  const { context, page } = await open(1440, 1000)
+  const name = 'Venue service desk'
+  const detail = () => main(page).getByRole('link', { name: 'View ' + name, exact: true })
+  const nav = (label) => page.locator('aside').getByRole('link', { name: label, exact: true })
+  const form = (label) => dialog(page, label)
+
+  await heading(page, 'Departments').waitFor()
+  await main(page).getByText('No departments yet', { exact: true }).waitFor()
+  assert.equal(await main(page).getByText(notice, { exact: true }).count(), 0)
+  await button(page, 'New department').click()
+  await form('New department').getByLabel('Department name').fill('Concurrent duplicate')
+  await button(form('New department'), 'Create department').click()
+  await form('New department').getByRole('alert').getByText('A department with this name already exists.').waitFor()
+  await form('New department').getByLabel('Department name').fill(name)
+  await button(form('New department'), 'Create department').click()
+  await detail().click()
+  await heading(page, name).waitFor()
+  await button(page, 'Edit department').click()
+  await form('Edit department').getByLabel('Description').fill('Coordinate on-site service requests')
+  await button(form('Edit department'), 'Save changes').click()
+  await main(page).getByText('Department updated.', { exact: true }).waitFor()
+  done('live department creation, backend duplicate error and editing with shared D01–D06 views')
+
+  await tab(page, 'Members').click()
+  await button(page, 'Add members').click()
+  await form('Add members').getByRole('checkbox', { name: /Live Fixture Member/ }).check()
+  await form('Add members').getByLabel('Responsibility for selected members (optional)').fill('Service desk')
+  await button(form('Add members'), 'Add members').click()
+  await button(page, 'Edit responsibility for Live Fixture Member').click()
+  await form('Edit individual responsibility').getByLabel('Responsibility').fill('Escalate venue issues')
+  await button(form('Edit individual responsibility'), 'Save responsibility').click()
+  await main(page).getByText(/Escalate venue issues/).waitFor()
+  await button(page, 'Manage lead').click()
+  await form('Manage department lead').getByLabel('Department lead').selectOption(liveMember)
+  await button(form('Manage department lead'), 'Save lead').click()
+  await main(page).getByText('Department lead updated.', { exact: true }).waitFor()
+  await tab(page, 'Events').click()
+  await button(page, 'Assign events').click()
+  await form('Assign events').getByRole('checkbox', { name: /Live departments event/ }).check()
+  await button(form('Assign events'), 'Assign events').click()
+  await main(page).getByRole('link', { name: 'Live departments event', exact: true }).waitFor()
+  assert.ok(departmentWrites.some(({ p_action }) => p_action === 'add-events'))
+  done('real member and event pickers, responsibilities and leadership')
+
+  await button(page, 'Archive').click()
+  await button(form('Archive department?'), 'Archive department').click()
+  await button(page, 'Restore').waitFor()
+  assert.equal(await button(page, 'Assign events').count(), 0)
+  await button(page, 'Restore').click()
+  await button(page, 'Remove assignment for Live departments event').click()
+  await button(form('Remove event assignment?'), 'Remove assignment').click()
+  await main(page).getByText('Event assignment removed.', { exact: true }).waitFor()
+  await tab(page, 'Members').click()
+  await button(page, 'Remove Live Fixture Member').click()
+  await button(form('Remove department member?'), 'Remove member').click()
+  await main(page).getByText('Member removed. The department lead is now unassigned.', { exact: true }).waitFor()
+
+  const switcher = page.getByRole('button', { name: /Switch workspace.*Review Workspace Alpha/ }).first()
+  await switcher.click()
+  await page.getByText('Review Workspace Beta', { exact: true }).first().click()
+  await page.getByRole('button', { name: /Switch workspace.*Review Workspace Beta/ }).first().waitFor()
+  await main(page).getByText('No departments yet', { exact: true }).waitFor()
+  assert.equal(await detail().count(), 0)
+  done('archive and restore, assignment and leader removal, and workspace isolation')
+
+  departmentApiUnavailable = true
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await main(page).getByText(/Could not load departments/).waitFor()
+  assert.equal(await main(page).getByText(notice, { exact: true }).count(), 0)
+  assert.equal(await button(page, 'New department').count(), 0)
+  departmentApiUnavailable = false
+
+  if (production) {
+    assert.equal(await nav('Tasks').count(), 0)
+    assert.equal(await nav('Analytics & Reports').count(), 0)
+    const assets = fs.readdirSync('dist/assets').filter((file) => file.endsWith('.js'))
+    for (const file of assets) {
+      assert.doesNotMatch(fs.readFileSync(path.join('dist/assets', file), 'utf8'),
+        /sample-department-organization|sample-department-|Accra Events Collective|Regional Founders Forum|\/organizer\/sample-departments/)
+    }
+  } else {
+    await nav('Tasks').click()
+    await heading(page, 'Tasks').waitFor()
+    await page.goto(base + '/organizer/sample-departments', { waitUntil: 'domcontentloaded' })
+    await main(page).getByText(notice, { exact: true }).waitFor()
+  }
+  assert.deepEqual(writes, [])
+  assert.deepEqual(errors, [])
+  done('backend failure stays visible and sample data follows its own route')
+  await context.close()
+}
 function verifyProductionAssets() {
   const root = path.resolve('dist/assets')
   const scripts = fs.readdirSync(root).filter((name) => /\.m?js$/.test(name))
@@ -1430,6 +1577,8 @@ async function mainTest() {
     if (mode === '--production') verifyProductionAssets()
     done(mode + ' excludes the direct route and desktop and mobile links')
     await context.close()
+  } else if (liveDepartmentsFixture) {
+    await liveDepartmentInteractions()
   } else if (mode === '--unified' || mode === '--disabled') {
     await unifiedInteractions()
   } else if (mode === '--analytics') {
