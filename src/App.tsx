@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
-import { departmentPreviewEnabled, departmentsPath, operationsPreviewEnabled } from '@/lib/departmentPreview'
+import { demoEntryEnabled, demoPath, departmentPreviewEnabled, departmentsPath, operationsPreviewEnabled } from '@/lib/departmentPreview'
 import {
   OrganizerProvider,
   useOrganizer,
@@ -209,6 +209,7 @@ function OrganizerInvitationsEntry() {
   )
 }
 
+const DemoWorkspace = demoEntryEnabled ? lazy(() => import('@/preview/DemoWorkspace')) : null
 const OperationsPage = operationsPreviewEnabled ? lazy(() => import('@/preview/OperationsPreview')) : null
 
 function OrganizerEventsIndex() {
@@ -311,6 +312,17 @@ export default function App() {
       {/* Organizer — entry by account type (organizer) OR by an active        */}
       {/* organization membership (e.g. an attendee on a team).                */}
       {/* ------------------------------------------------------------------ */}
+      {DemoWorkspace && (
+        <Route path={demoPath + '/*'} element={
+          <ProtectedRoute>
+            <RequireOrganizationAccess>
+              <RequireOrganization>
+                <Suspense fallback={<FullPageSpinner />}><DemoWorkspace /></Suspense>
+              </RequireOrganization>
+            </RequireOrganizationAccess>
+          </ProtectedRoute>
+        } />
+      )}
       <Route
         path="/organizer/setup"
         element={

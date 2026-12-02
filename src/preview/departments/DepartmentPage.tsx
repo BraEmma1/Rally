@@ -1,6 +1,7 @@
 import { eventPath, personPath } from '../operationsUI'
 import { useState, type KeyboardEvent } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { useParams, useSearchParams } from 'react-router-dom'
+import { PreviewLink as Link, useIsolatedDemo } from '../previewRouting'
 import { Archive, ArrowLeft, ChevronRight, Layers3, Pencil, Plus, RotateCcw, Search, Users } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
@@ -175,6 +176,7 @@ function DepartmentDetails({ data, department, change }: {
   data: DepartmentWorkspace; department: Department; change: Change
 }) {
   const [params, setParams] = useSearchParams()
+  const isolated = useIsolatedDemo()
   const tab = tabs.find((candidate) => candidate.toLowerCase() === params.get('tab')) ?? 'Overview'
   const [dialog, setDialog] = useState<DetailDialog | null>(null)
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
@@ -293,7 +295,7 @@ function DepartmentDetails({ data, department, change }: {
                 {members.map(({ person, responsibility }) => <li key={person.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-3">
                   <div className="min-w-0 flex-1 basis-44">
                     <div className="flex flex-wrap items-center gap-2">
-                      {operationsPreviewEnabled ? <Link className={cn(linkStyle, 'min-w-0 break-words')} to={personPath(person.id)}>{person.name}</Link> :
+                      {(operationsPreviewEnabled || isolated) ? <Link className={cn(linkStyle, 'min-w-0 break-words')} to={personPath(person.id)}>{person.name}</Link> :
                         <p className="min-w-0 break-words text-sm font-semibold">{person.name}</p>}
                       {lead?.id === person.id && <Badge variant="primary">Lead</Badge>}
                     </div>
@@ -323,7 +325,7 @@ function DepartmentDetails({ data, department, change }: {
               </div> : <ul aria-label="Department events" className="divide-y divide-gray-100">
                 {events.map((event) => <li key={event.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                   <div className="min-w-0 flex-1 basis-48">
-                    {operationsPreviewEnabled ? <Link className={cn(linkStyle, 'break-words')} to={eventPath(event.id) + '?tab=operations'}>{event.name}</Link> :
+                    {(operationsPreviewEnabled || isolated) ? <Link className={cn(linkStyle, 'break-words')} to={eventPath(event.id) + '?tab=operations'}>{event.name}</Link> :
                       <p className="break-words text-sm font-semibold">{event.name}</p>}
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-gray-600">
                       <time dateTime={event.date}>{eventDate(event)}</time>

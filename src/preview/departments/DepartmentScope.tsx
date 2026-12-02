@@ -16,26 +16,26 @@ interface DepartmentContextValue {
   operate: (action: TaskAction) => void
 }
 
-function createWorkspace(): Workspace {
+function createWorkspace(operations: boolean): Workspace {
   const departments = createDepartmentWorkspace()
-  return operationsPreviewEnabled ? createOperations(departments) : {
+  return operations ? createOperations(departments) : {
     ...departments, tasks: [], submissions: [], invitations: [], personId: departments.people[0].id,
   }
 }
 
 const DepartmentContext = createContext<DepartmentContextValue | null>(null)
 
-function DepartmentScope({ children }: { children: ReactNode }) {
+function DepartmentScope({ children, operations }: { children: ReactNode; operations: boolean }) {
   const [state, setState] = useState<LoadState>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let current = true
-    Promise.resolve().then(createWorkspace).then(
+    Promise.resolve().then(() => createWorkspace(operations)).then(
       (data) => { if (current) setState({ status: 'ready', data }) },
       () => { if (current) setState({ status: 'error' }) },
     )
     return () => { current = false }
-  }, [attempt])
+  }, [attempt, operations])
 
   return (
     <DepartmentContext.Provider value={{
@@ -51,7 +51,7 @@ function DepartmentScope({ children }: { children: ReactNode }) {
         ? { status: 'ready', data: changeOperations(previous.data, action) }
         : previous),
     }}>
-      {operationsPreviewEnabled && state.status === 'ready' && (
+      {operations && state.status === 'ready' && (
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-primary-200 bg-primary-50 p-3 text-sm text-primary-900">
           <div><strong>Sample data</strong><span className="ml-2">Accra Events Collective</span></div>
           <div className="flex flex-wrap items-center gap-2">
@@ -60,7 +60,7 @@ function DepartmentScope({ children }: { children: ReactNode }) {
               onChange={(event) => setState({ status: 'ready', data: changeOperations(state.data, { type: 'person', personId: event.target.value }) })}>
               {state.data.people.map((person) => <option key={person.id} value={person.id}>{person.name}{state.data.departments.some((department) => department.lead?.personId === person.id) ? ' (Department lead)' : ''}</option>)}
             </select>
-            <Button size="sm" variant="secondary" onClick={() => setState({ status: 'ready', data: createWorkspace() })}>Reset demo</Button>
+            <Button size="sm" variant="secondary" onClick={() => setState({ status: 'ready', data: createWorkspace(operations) })}>Reset demo</Button>
           </div>
         </div>
       )}
@@ -69,13 +69,13 @@ function DepartmentScope({ children }: { children: ReactNode }) {
   )
 }
 
-export default function DepartmentPreviewScope({ children }: { children: ReactNode }) {
+export default function DepartmentPreviewScope({ children, operations = operationsPreviewEnabled }: { children: ReactNode; operations?: boolean }) {
   const { user } = useAuth()
   const { organization } = useOrganizer()
   // Only scope the lifetime. No user, membership or event data is copied.
   const scope = JSON.stringify([user?.id ?? null, organization?.id ?? null])
   if (!user || !organization) return <>{children}</>
-  return <DepartmentScope key={scope}>{children}</DepartmentScope>
+  return <DepartmentScope key={scope} operations={operations}>{children}</DepartmentScope>
 }
 
 export function useDepartmentPreview() {

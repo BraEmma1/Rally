@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   ArrowLeft,
   Bell,
@@ -33,7 +33,7 @@ import {
 } from '@/components/workspace/WorkspaceSwitcher'
 import { cn } from '@/lib/utils'
 import { workspaceScopeKey } from '@/lib/workspaces'
-import { departmentPreviewEnabled, departmentsPath, operationsPreviewEnabled, workspaceDestination } from '@/lib/departmentPreview'
+import { demoEntryEnabled, demoPath, departmentPreviewEnabled, departmentsPath, operationsPreviewEnabled, workspaceDestination } from '@/lib/departmentPreview'
 import { operationsNav } from '@/lib/operationsNav'
 import { LoadingState } from '@/components/ui/States'
 
@@ -441,6 +441,14 @@ export default function OrganizerLayout() {
       <main className={cn('pb-20 md:pb-0', sidebarCollapsed ? 'md:pl-16' : 'md:pl-60')}>
         <div className="mx-auto max-w-5xl px-4 py-6 md:px-8 md:py-8">
           <LostAccessNotice />
+          {demoEntryEnabled && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary-200 bg-primary-50 px-3 py-2 text-sm">
+              <p className="text-primary-900">Explore Organizer Operations with sample data.</p>
+              <Link to={demoPath} className="rounded-md bg-primary-600 px-3 py-2 font-medium text-white hover:bg-primary-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-600">
+                Open Demo Mode
+              </Link>
+            </div>
+          )}
           {/* Keyed by workspace: a switch unmounts the previous organization's
               page — its data and any request still in flight — instead of
               showing it under the new organization's name. */}
