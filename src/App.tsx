@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
-import { demoEntryEnabled, demoPath, departmentPreviewEnabled, departmentsPath, liveDepartmentsEnabled, sampleDepartmentsPath, unifiedOrganizerEnabled } from '@/lib/departmentPreview'
+import { demoEntryEnabled, demoPath, departmentPreviewEnabled, departmentsPath, liveDepartmentsEnabled, liveTasksEnabled, sampleDepartmentsPath, unifiedOrganizerEnabled } from '@/lib/departmentPreview'
 import {
   OrganizerProvider,
   useOrganizer,
@@ -220,6 +220,7 @@ const UnifiedTeam = unifiedOrganizerEnabled
 const UnifiedEventDetail = unifiedOrganizerEnabled
   ? lazy(() => import('@/preview/UnifiedOrganizer').then((module) => ({ default: module.UnifiedEventDetail }))) : null
 const LiveDepartmentsPage = liveDepartmentsEnabled ? lazy(() => import('@/pages/organizer/DepartmentsPage')) : null
+const LiveTasksPage = liveTasksEnabled ? lazy(() => import('@/pages/organizer/LiveTasksPage')) : null
 
 const DepartmentPreviewPage = departmentPreviewEnabled
   ? lazy(() => import('@/preview/departments/DepartmentPage'))
@@ -365,7 +366,8 @@ export default function App() {
         {UnifiedTeam && <Route path="/organizer/team/sample/:personId?"
           element={<Suspense fallback={<Spinner />}><UnifiedTeam /></Suspense>} />}
         {UnifiedModule && ([
-          ['operations', 'operations'], ['tasks/:taskId?', 'tasks'], ['my-tasks/:personalTaskId?', 'mine'],
+          ['operations', 'operations'], [liveTasksEnabled ? 'sample-tasks/:taskId?' : 'tasks/:taskId?', 'tasks'],
+          [liveTasksEnabled ? 'sample-my-tasks/:personalTaskId?' : 'my-tasks/:personalTaskId?', 'mine'],
           ['approvals/:submissionId?', 'approvals'], ['events/sample/:sampleEventId', 'eventScenario'],
           ['finance/:financeSection?', 'finance'], ['procurement/:procurementSection?', 'procurement'],
           ['logistics/:logisticsSection?', 'logistics'], ['analytics/:analyticsSection?', 'analytics'],
@@ -380,6 +382,12 @@ export default function App() {
         )}
         {LiveDepartmentsPage && <Route path={departmentsPath + '/:departmentId?'}
           element={<Suspense fallback={<Spinner size="lg" />}><LiveDepartmentsPage /></Suspense>} />}
+        {LiveTasksPage && <>
+          <Route path="/organizer/tasks/:taskId?"
+            element={<Suspense fallback={<Spinner size="lg" />}><LiveTasksPage /></Suspense>} />
+          <Route path="/organizer/my-tasks/:personalTaskId?"
+            element={<Suspense fallback={<Spinner size="lg" />}><LiveTasksPage personal /></Suspense>} />
+        </>}
         <Route path="/organizer/settings" element={<OrganizationSettingsPage />} />
       </Route>
 

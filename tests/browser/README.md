@@ -49,6 +49,15 @@ on any failure or crash.
 
 ## Department Management preview
 
+For B03 Tasks and My Tasks, run
+`node tests/browser/departments-preview.cjs --live-tasks`. To test the
+production bundle locally, build with `VITE_RALLY_LIVE_TASKS=1`,
+`VITE_SUPABASE_URL=http://localhost:54321`, and
+`VITE_SUPABASE_ANON_KEY=department-preview-stub`, then run
+`node tests/browser/departments-preview.cjs --live-tasks-production`.
+The `--production` suite checks that a build with the live flags disabled
+keeps the task routes out of production.
+
 From the feature worktree, install the locked dependencies with `npm ci`.
 Run `node tests/browser/departments-preview.cjs --review` to open the guarded
 organizer workspace in a local Chrome window with a synthetic sign-in. Use

@@ -53,7 +53,7 @@ export type TaskAction =
   | { type: 'save'; id: string; fields: TaskFields }
   | { type: 'progress' | 'comment'; id: string; text: string }
   | { type: 'status'; id: string; status: 'To Do' | 'In Progress' }
-  | { type: 'check'; id: string; itemId: string }
+  | { type: 'check'; id: string; itemId: string; done?: boolean }
   | { type: 'check-add'; id: string; text: string }
   | { type: 'submit'; id: string; text: string; attachments: string[] }
   | { type: 'review'; id: string; submissionId: string; approved: boolean; feedback: string }
