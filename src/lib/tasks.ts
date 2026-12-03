@@ -3,8 +3,9 @@ import { eventListScope } from './eventAccess'
 import { eventLifecycle, listOrganizationEvents } from './events'
 import { listMembers } from './organizer'
 import { supabase, type OrgRole } from './supabase'
+import { liveApprovalsEnabled } from './departmentPreview'
 import type { PreviewEvent, PreviewPerson } from '@/preview/departments/model'
-import type { Task, TaskAction, Workspace } from '@/preview/operationsModel'
+import type { Submission, Task, TaskAction, Workspace } from '@/preview/operationsModel'
 
 type TaskRow = {
   id: string
@@ -19,6 +20,11 @@ type TaskRow = {
 }
 type ChecklistRow = Task['checklist'][number]
 type ActivityRow = { id: string; message: string; actor_id: string | null; created_at: string }
+type SubmissionRow = {
+  id: string; task_id: string; version: number; description: string; supporting_links: string[]
+  submitted_by: string; submitted_at: string; status: Submission['status']
+  reviewed_by: string | null; reviewed_at: string | null; feedback: string | null
+}
 type TaskError = { code?: string; message: string }
 
 export type TaskWorkspace = Pick<Workspace, 'organizationId' | 'personId' | 'tasks' | 'submissions' | 'departments' | 'events' | 'people'>
@@ -46,7 +52,7 @@ async function readRows<T>(read: (from: number, to: number) => PromiseLike<{ dat
   }
 }
 
-export async function loadTasks(organizationId: string, role: OrgRole, personId: string, personal: boolean, detailId?: string): Promise<TaskWorkspace> {
+export async function loadTasks(organizationId: string, role: OrgRole, personId: string, personal: boolean, detailId?: string, approvals = false): Promise<TaskWorkspace> {
   if (!uuid.test(organizationId) || !uuid.test(personId)) throw new Error('The selected workspace is unavailable.')
   const [rows, departments, events, people] = await Promise.all([
     readRows<TaskRow>((from, to) => {
@@ -63,16 +69,30 @@ export async function loadTasks(organizationId: string, role: OrgRole, personId:
   if (events.error || people.error) throw new Error(events.error ?? people.error ?? 'Could not load task assignments.')
 
   const detail = uuid.test(detailId ?? '') ? rows.find((row) => row.id === detailId) : undefined
-  const [checklist, activity] = detail ? await Promise.all([
+  const [checklist, activity, submissions] = await Promise.all([
+    detail ?
     readRows<ChecklistRow>((from, to) => supabase.from('organization_task_checklist')
-      .select('id,title,done').eq('task_id', detail.id).order('created_at').order('id').range(from, to)),
+      .select('id,title,done').eq('task_id', detail.id).order('created_at').order('id').range(from, to)) : [],
+    detail ?
     readRows<ActivityRow>((from, to) => supabase.from('organization_task_activity')
       .select('id,message,actor_id,created_at').eq('task_id', detail.id)
-      .order('created_at', { ascending: false }).order('id').range(from, to)),
-  ]) : [[], []]
+      .order('created_at', { ascending: false }).order('id').range(from, to)) : [],
+    liveApprovalsEnabled && (approvals || detail) ? readRows<SubmissionRow>((from, to) => {
+      let query = supabase.from('organization_task_submissions')
+        .select('id,task_id,version,description,supporting_links,submitted_by,submitted_at,status,reviewed_by,reviewed_at,feedback')
+        .eq('organization_id', organizationId)
+      if (detail) query = query.eq('task_id', detail.id)
+      return query.order('submitted_at', { ascending: false }).order('version', { ascending: false }).order('id').range(from, to)
+    }) : [],
+  ])
 
   return {
-    organizationId, personId, departments, submissions: [],
+    organizationId, personId, departments,
+    submissions: submissions.map((row) => ({
+      id: row.id, taskId: row.task_id, version: row.version, description: row.description, attachments: row.supporting_links,
+      personId: row.submitted_by, at: row.submitted_at, status: row.status, reviewer: row.reviewed_by ?? undefined,
+      reviewedAt: row.reviewed_at ?? undefined, feedback: row.feedback ?? undefined,
+    })),
     people: people.data.map((person) => ({
       id: person.user_id, name: person.full_name || 'Organization member', role: memberRoles[person.role],
     })),
@@ -111,6 +131,21 @@ export async function loadEligibleTaskAssignees(organizationId: string, departme
 }
 
 export async function writeTask(organizationId: string, action: TaskAction, create: boolean) {
+  if (liveApprovalsEnabled && (action.type === 'submit' || action.type === 'review')) {
+    const submissionId = action.type === 'submit' ? action.previousSubmissionId : action.submissionId
+    if (![organizationId, action.id].every((id) => uuid.test(id)) || (submissionId && !uuid.test(submissionId))) {
+      throw new Error('This task or submission is unavailable.')
+    }
+    const { error } = await supabase.rpc('change_task_submission', {
+      p_organization_id: organizationId, p_task_id: action.id, p_submission_id: submissionId ?? null,
+      p_action: action.type === 'submit' ? 'submit' : action.approved ? 'approve' : 'request-changes',
+      p_description: action.type === 'submit' ? action.text : null,
+      p_links: action.type === 'submit' ? action.attachments : [],
+      p_feedback: action.type === 'review' ? action.feedback : null,
+    })
+    if (error) throw taskError(error, 'Could not save the submission. Try again.')
+    return
+  }
   if (action.type === 'person' || action.type === 'invite' || action.type === 'submit' || action.type === 'review') {
     throw new Error('This task operation is unavailable.')
   }

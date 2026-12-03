@@ -58,6 +58,10 @@ It checks blocked task writes during role demotion, membership removal, account
 suspension, event access revocation, and reassignment. It also exercises
 department removal and task editing in both orders.
 
+The B04 suite, `node tests/sql/task-submissions-concurrency.pg.mjs`, uses the same
+local PostgreSQL setup. It exercises duplicate submissions, competing reviews,
+review access revocation, and assignee removal while review is pending.
+
 `partnership-invitation-concurrency.pg.mjs` starts its own disposable PostgreSQL
 17 server on loopback. It does not accept a database URL. The test replays all
 migrations with local Supabase stubs, then uses two independent transaction

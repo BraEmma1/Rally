@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
-import { demoEntryEnabled, demoPath, departmentPreviewEnabled, departmentsPath, liveDepartmentsEnabled, liveTasksEnabled, sampleDepartmentsPath, unifiedOrganizerEnabled } from '@/lib/departmentPreview'
+import { demoEntryEnabled, demoPath, departmentPreviewEnabled, departmentsPath, liveApprovalsEnabled, liveDepartmentsEnabled, liveTasksEnabled, sampleDepartmentsPath, unifiedOrganizerEnabled } from '@/lib/departmentPreview'
 import {
   OrganizerProvider,
   useOrganizer,
@@ -368,7 +368,7 @@ export default function App() {
         {UnifiedModule && ([
           ['operations', 'operations'], [liveTasksEnabled ? 'sample-tasks/:taskId?' : 'tasks/:taskId?', 'tasks'],
           [liveTasksEnabled ? 'sample-my-tasks/:personalTaskId?' : 'my-tasks/:personalTaskId?', 'mine'],
-          ['approvals/:submissionId?', 'approvals'], ['events/sample/:sampleEventId', 'eventScenario'],
+          [liveApprovalsEnabled ? 'sample-approvals/:submissionId?' : 'approvals/:submissionId?', 'approvals'], ['events/sample/:sampleEventId', 'eventScenario'],
           ['finance/:financeSection?', 'finance'], ['procurement/:procurementSection?', 'procurement'],
           ['logistics/:logisticsSection?', 'logistics'], ['analytics/:analyticsSection?', 'analytics'],
           [sampleDepartmentsPath.slice('/organizer/'.length) + '/:departmentId?', 'departments'],
@@ -388,6 +388,8 @@ export default function App() {
           <Route path="/organizer/my-tasks/:personalTaskId?"
             element={<Suspense fallback={<Spinner size="lg" />}><LiveTasksPage personal /></Suspense>} />
         </>}
+        {liveApprovalsEnabled && LiveTasksPage && <Route path="/organizer/approvals/:submissionId?"
+          element={<Suspense fallback={<Spinner size="lg" />}><LiveTasksPage approvals /></Suspense>} />}
         <Route path="/organizer/settings" element={<OrganizationSettingsPage />} />
       </Route>
 

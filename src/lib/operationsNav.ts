@@ -1,10 +1,13 @@
 import { CalendarRange, ChartNoAxesCombined, ClipboardCheck, ClipboardList, Handshake, Layers3, LayoutDashboard, ListTodo, PackageCheck, Truck, Wallet, Mail, Settings, UserCircle, Users } from 'lucide-react'
-import { departmentsPath } from '@/lib/departmentPreview'
+import { departmentsPath, liveApprovalsEnabled } from '@/lib/departmentPreview'
+
+const approvalNavItem = { to: '/organizer/approvals', label: 'Approvals', icon: ClipboardCheck, end: false }
 
 export const taskNavItems = [
   { to: '/organizer/tasks', label: 'Tasks', icon: ClipboardList, end: false },
   { to: '/organizer/my-tasks', label: 'My Tasks', icon: ListTodo, end: false },
 ]
+export const liveTaskNavItems = [...taskNavItems, ...(liveApprovalsEnabled ? [approvalNavItem] : [])]
 
 export const operationsNav = [
   { label: 'Workspace', items: [
@@ -17,7 +20,7 @@ export const operationsNav = [
     { to: '/organizer/team', label: 'Team', icon: Users },
     { to: departmentsPath, label: 'Departments', icon: Layers3 },
     ...taskNavItems,
-    { to: '/organizer/approvals', label: 'Approvals', icon: ClipboardCheck },
+    approvalNavItem,
   ] },
   { label: 'Business Management', items: [
     { to: '/organizer/finance', label: 'Finance', icon: Wallet },
