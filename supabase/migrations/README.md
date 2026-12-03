@@ -50,8 +50,30 @@ take their actor from the authenticated session.
   to To Do. Submission, review, and approval remain reserved for B04.
 
 Keep `VITE_RALLY_LIVE_TASKS=0` until the migration is applied and verified in
-the intended environment. The loopback sample task and approval scenarios have
-their own routes when the flag is enabled.
+the intended environment. The loopback sample task scenarios have their own
+routes when the flag is enabled.
+
+## B04 task submissions and approvals
+
+`20261203000000_task_submissions.sql` adds versioned submissions to B03.
+The current assignee submits completed work or a correction. A different
+authorized reviewer can approve it or request changes with feedback. The RPC
+locks the same authority rows as B03 before locking the task and latest
+submission. A partial unique index permits one pending version per task.
+Each resubmission inserts a new version and retains the previous decision.
+
+Pending submissions stay reviewable by an independent owner, admin, or scoped
+event manager after the assignee loses access. A reviewer can request changes,
+after which management can reassign the task and the replacement can submit a
+new version. Self-review remains prohibited. Archived events remain read-only
+until restored. Department leadership confers no review authority.
+
+Supporting materials are HTTPS links. Rally protects their visibility with task
+RLS. File access remains under the source provider's sharing settings. The
+existing private partnership buckets retain their partnership policies.
+Enable `VITE_RALLY_LIVE_APPROVALS` only after applying and verifying B04 in the
+intended environment, with `VITE_RALLY_LIVE_TASKS=1`. Standalone demo approvals
+remain isolated.
 
 ## Why the numbering diverged
 

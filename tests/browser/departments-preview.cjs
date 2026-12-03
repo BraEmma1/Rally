@@ -10,10 +10,11 @@ const { chromium } = require('playwright-core')
 const { launchBrowser } = require('./launch.cjs')
 
 const mode = process.argv[2] || '--test'
-const ports = { '--test': 5237, '--production': 5238, '--disabled': 5239, '--operations': 5240, '--review': 5241, '--finance': 5242, '--procurement': 5243, '--logistics': 5244, '--analytics': 5245, '--unified': 5246, '--live-departments': 5247, '--live-departments-production': 5248, '--live-tasks': 5249, '--live-tasks-production': 5250 }
+const ports = { '--test': 5237, '--production': 5238, '--disabled': 5239, '--operations': 5240, '--review': 5241, '--finance': 5242, '--procurement': 5243, '--logistics': 5244, '--analytics': 5245, '--unified': 5246, '--live-departments': 5247, '--live-departments-production': 5248, '--live-tasks': 5249, '--live-tasks-production': 5250, '--live-approvals': 5251, '--live-approvals-production': 5252 }
 const port = ports[mode]
 assert.ok(port, 'Unknown preview test mode')
-const liveTasksFixture = mode.startsWith('--live-tasks')
+const liveApprovalsFixture = mode.startsWith('--live-approvals')
+const liveTasksFixture = liveApprovalsFixture || mode.startsWith('--live-tasks')
 const liveDepartmentsFixture = liveTasksFixture || mode.startsWith('--live-departments')
 const production = mode.endsWith('-production')
 const base = 'http://127.0.0.1:' + port
@@ -47,6 +48,7 @@ const otherTask = '42000000-0000-4000-8000-000000000041'
 const taskRows = []
 const taskChecks = []
 const taskActivity = []
+const submissions = []
 const taskWrites = []
 const taskReads = []
 const taskEventStaff = new Map()
@@ -77,6 +79,7 @@ const env = {
   VITE_SUPABASE_ANON_KEY: 'department-preview-stub',
   VITE_RALLY_LIVE_DEPARTMENTS: liveDepartmentsFixture ? '1' : '0',
   VITE_RALLY_LIVE_TASKS: liveTasksFixture ? '1' : '0',
+  VITE_RALLY_LIVE_APPROVALS: liveApprovalsFixture ? '1' : '0',
   VITE_RALLY_DEPARTMENTS_PREVIEW: mode === '--test' ? '1' : mode === '--production' ? 'operations' : '0',
 }
 const vite = require.resolve('vite/package.json').replace(/package\.json$/, 'bin/vite.js')
@@ -120,7 +123,7 @@ async function fixture(pageContext, seedSession = true) {
       localStorage.setItem('sb-localhost-auth-token', JSON.stringify(session))
       sessionStorage.setItem('department-browser-fixture', 'seeded')
     }
-  }, testSession(uid))
+  }, testSession(typeof seedSession === 'string' ? seedSession : uid))
   await pageContext.route('**/*', async (intercept) => {
     const req = intercept.request()
     const url = new URL(req.url())
@@ -147,9 +150,39 @@ async function fixture(pageContext, seedSession = true) {
     if (liveTasksFixture && method === 'GET' && name.startsWith('organization_task')) {
       taskReads.push(url)
       if (taskApiUnavailable) return intercept.fulfill({ status: 404, headers, json: { code: 'PGRST205', message: 'Task schema unavailable' } })
-      const rows = name === 'organization_tasks' ? taskRows : name === 'organization_task_checklist' ? taskChecks : taskActivity
+      const rows = name === 'organization_tasks' ? taskRows : name === 'organization_task_checklist' ? taskChecks :
+        name === 'organization_task_submissions' ? submissions : taskActivity
       return respond(rows.filter((row) => [...url.searchParams].every(([key, value]) =>
         !value.startsWith('eq.') || String(row[key]) === value.slice(3))))
+    }
+    if (liveApprovalsFixture && name === 'change_task_submission' && method === 'POST') {
+      const { p_organization_id: org, p_task_id: taskId, p_submission_id: submissionId, p_action: action,
+        p_description: description, p_links: links, p_feedback: feedback } = req.postDataJSON()
+      const task = taskRows.find((row) => row.id === taskId && row.organization_id === org)
+      const latest = submissions.find((row) => row.task_id === taskId && row.organization_id === org)
+      const reject = (code, message) => intercept.fulfill({ status: code === '42501' ? 403 : 400, headers, json: { code, message } })
+      if (!task || (action === 'submit' ? task.assignee_id !== id : latest?.submitted_by === id)) {
+        return reject('42501', 'Submission access denied.')
+      }
+      if ((latest?.id ?? null) !== submissionId) return reject('55000', 'This submission is no longer pending.')
+      await delay(100)
+      if (action === 'submit') {
+        if (!(task.status === 'In Progress' && !latest) && !(task.status === 'Changes Requested' && latest?.status === 'Changes Requested')) {
+          return reject('55000', 'This task is no longer ready.')
+        }
+        if (links.some((link) => !/^https:\/\/[^?#]+$/.test(link))) return reject('23514', 'Use valid HTTPS supporting links.')
+        submissions.unshift({ id: require('node:crypto').randomUUID(), task_id: taskId, organization_id: org,
+          version: (latest?.version ?? 0) + 1, description, supporting_links: links, submitted_by: id,
+          submitted_at: new Date().toISOString(), status: 'Pending' })
+        task.status = 'In Review'
+      } else {
+        if (task.status !== 'In Review' || latest?.status !== 'Pending') return reject('55000', 'This submission is no longer pending.')
+        if (action === 'request-changes' && !feedback.trim()) return reject('23514', 'Describe the changes required.')
+        latest.status = action === 'approve' ? 'Approved' : 'Changes Requested'
+        Object.assign(latest, { reviewed_by: id, feedback, reviewed_at: new Date().toISOString() })
+        task.status = action === 'approve' ? 'Completed' : 'Changes Requested'
+      }
+      return intercept.fulfill({ status: 204, headers })
     }
     const activeTaskEvent = (org, event) =>
       !event || liveEvents.some((row) => row.organization_id === org && row.id === event && !row.archived_at)
@@ -263,7 +296,9 @@ async function fixture(pageContext, seedSession = true) {
         user_id: liveDepartmentsFixture ? liveMember : uid, role: liveDepartmentsFixture ? 'manager' : 'owner', created_at: '2026-01-01', full_name: 'Live Fixture Member',
         job_title: 'Organizer', company: 'Fixture Workspace', photo_url: '', is_self: !liveDepartmentsFixture,
       }, ...(liveDepartmentsFixture ? [{ user_id: uid, role: 'owner', created_at: '2026-01-01',
-        full_name: 'Fixture Organizer', is_self: true }] : [])])
+        full_name: 'Fixture Organizer', is_self: id === uid }, ...(liveApprovalsFixture ? [
+        { user_id: uid2, role: 'owner', full_name: 'Second Fixture Organizer', is_self: id === uid2 },
+      ] : [])] : [])])
     }
     if (unifiedFixture && method === 'PATCH' && name === 'events' && url.searchParams.get('id') === 'eq.fixture-event-one') {
       const body = req.postDataJSON()
@@ -1503,6 +1538,78 @@ async function unifiedInteractions() {
   done('task and real event linkage, mobile destinations, workspace isolation and no synthetic backend writes')
   await context.close()
 }
+async function liveApprovalInteractions() {
+  const taskId = '42000000-0000-4000-8000-000000000050'
+  const title = 'Confirm venue handoff'
+  const link = 'https://docs.example.org/handoff'
+  const feedback = 'Add the venue contact.'
+  taskRows.push({ id: taskId, organization_id: orgAlpha, title, description: 'Prepare the handoff.',
+    assignee_id: uid, department_id: '', event_id: '', priority: 'High', due_date: '', status: 'In Progress' })
+  const employee = await open(1440, 1000, '/organizer/my-tasks/' + taskId)
+  const reviewer = await open(1440, 1000, '/organizer/approvals', uid2)
+  const { page } = employee
+  const reviewPage = reviewer.page
+  const submissionForm = dialog(page, 'Submit work for review')
+
+  await heading(reviewPage, 'Approvals').waitFor()
+  await main(reviewPage).getByText('No submissions in this queue.').waitFor()
+  await button(page, 'Submit for review').click()
+  await submissionForm.getByLabel('Submitted work description').fill('The first handoff.')
+  await submissionForm.getByLabel('Supporting links').fill('https://docs.example.org/handoff?token=secret')
+  await button(submissionForm, 'Send for review').click()
+  await submissionForm.getByText('Use valid HTTPS supporting links.').waitFor()
+  await submissionForm.getByLabel('Supporting links').fill(link)
+  await button(submissionForm, 'Send for review').click()
+  const history = main(page).getByRole('region', { name: 'Submission history' })
+  await history.getByRole('link', { name: /Version 1.*Pending/ }).click()
+  await main(page).getByText('Another authorized reviewer must review your submission.').waitFor()
+  assert.equal(await button(page, 'Approve').count(), 0)
+  const material = main(page).getByRole('link', { name: link, exact: true })
+  assert.equal(await material.getAttribute('href'), link)
+  assert.equal(await material.getAttribute('rel'), 'noopener noreferrer')
+  done('submitter sees supporting materials and self-review controls stay hidden')
+
+  await reviewPage.reload({ waitUntil: 'domcontentloaded' })
+  await main(reviewPage).getByRole('button', { name: /Pending.*1/ }).waitFor()
+  await main(reviewPage).getByRole('link', { name: title, exact: true }).click()
+  await button(reviewPage, 'Request changes').click()
+  await main(reviewPage).getByText('Enter reviewer comments describing the changes required.').waitFor()
+  await reviewPage.getByLabel('Reviewer comments').fill(feedback)
+  await button(reviewPage, 'Request changes').click()
+  await main(reviewPage).getByText(feedback, { exact: true }).waitFor()
+  await page.goto(base + '/organizer/my-tasks/' + taskId)
+  await main(page).getByText(feedback, { exact: true }).waitFor()
+  await button(page, 'Resubmit for review').click()
+  await submissionForm.getByLabel('Submitted work description').fill('The handoff includes the contact.')
+  await button(submissionForm, 'Send for review').click()
+  await history.getByRole('link', { name: /Version 2.*Pending/ }).waitFor()
+  await history.getByRole('link', { name: /Version 1.*Changes Requested/ }).waitFor()
+  done('review revision, feedback and version history')
+
+  await reviewPage.goto(base + '/organizer/approvals')
+  await main(reviewPage).getByRole('link', { name: title, exact: true }).click()
+  await button(reviewPage, 'Approve').click()
+  await main(reviewPage).getByText('Approved', { exact: true }).first().waitFor()
+  await main(reviewPage).getByRole('link', { name: 'Open task' }).click()
+  await main(reviewPage).getByText('Completed', { exact: true }).waitFor()
+  assert.equal(submissions.length, 2)
+  assert.equal(submissions[1].description, 'The first handoff.')
+  assert.equal(submissions[1].feedback, feedback)
+  assert.equal(submissions[0].reviewed_by, uid2)
+  if (!production) {
+    const count = submissions.length
+    await reviewPage.goto(base + '/organizer/sample-approvals')
+    await main(reviewPage).getByLabel('Viewing as').waitFor()
+    assert.equal(await main(reviewPage).getByRole('link', { name: title, exact: true }).count(), 0)
+    assert.equal(submissions.length, count)
+  }
+  assert.deepEqual(writes, [])
+  assert.deepEqual(errors, [])
+  done('approval completes the task and sample approvals remain isolated')
+  await employee.context.close()
+  await reviewer.context.close()
+}
+
 async function liveTaskInteractions() {
   departmentRows.push({ id: taskDepartment, organization_id: orgAlpha, name: 'Venue operations', archived_at: null })
   departmentMembers.push({ department_id: taskDepartment, organization_id: orgAlpha, user_id: uid })
@@ -1818,6 +1925,8 @@ async function mainTest() {
     if (mode === '--production') verifyProductionAssets()
     done(mode + ' excludes the direct route and desktop and mobile links')
     await context.close()
+  } else if (liveApprovalsFixture) {
+    await liveApprovalInteractions()
   } else if (liveTasksFixture) {
     await liveTaskInteractions()
   } else if (liveDepartmentsFixture) {

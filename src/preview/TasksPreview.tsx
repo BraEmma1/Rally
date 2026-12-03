@@ -16,6 +16,7 @@ export interface TaskViewProps {
   data: TaskWorkspace
   operate: (action: TaskAction) => void | Promise<boolean>
   live?: {
+    approvals: boolean
     pending: boolean
     error: string
     canCreate: boolean
@@ -236,13 +237,13 @@ export function TaskDetail({ task, data, operate, live, personal = false }: Task
   const canManage = live ? live.canManage(task) : !personal
   const canProgress = live ? live.canProgress(task) : true
   const checklistOpen = canProgress && !['Completed', 'In Review'].includes(task.status)
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
     const text = String(form.get('description')).trim()
     if (!text) return
-    const attachments = String(form.get('attachments')).split(',').map((item) => item.trim()).filter(Boolean)
-    operate({ type: 'submit', id: task.id, text, attachments })
+    const attachments = String(form.get('attachments') ?? '').split(live ? /\r?\n/ : ',').map((item) => item.trim()).filter(Boolean)
+    if (await operate({ type: 'submit', id: task.id, text, attachments, previousSubmissionId: latest?.id }) === false) return
     setSubmitting(false)
   }
   return <div className="space-y-5">
@@ -254,7 +255,7 @@ export function TaskDetail({ task, data, operate, live, personal = false }: Task
         <Button disabled={live?.pending} onClick={() => operate({ type: 'status', id: task.id, status: 'In Progress' })}>Start task</Button>}
       {task.status === 'In Progress' && !personal && canManage &&
         <Button variant="secondary" disabled={live?.pending} onClick={() => operate({ type: 'status', id: task.id, status: 'To Do' })}>Move to To Do</Button>}
-      {!live && isAssignee && ['In Progress', 'Changes Requested'].includes(task.status) &&
+      {(!live || (live.approvals && canProgress)) && isAssignee && ['In Progress', 'Changes Requested'].includes(task.status) &&
         <Button onClick={() => setSubmitting(true)}>{task.status === 'Changes Requested' ? 'Resubmit for review' : 'Submit for review'}</Button>}
     </>} />
     {latest?.status === 'Changes Requested' && <div role="status" className="rounded-md border border-warning-200 bg-warning-50 p-4 text-sm text-warning-800">
@@ -284,10 +285,10 @@ export function TaskDetail({ task, data, operate, live, personal = false }: Task
         {checklistOpen &&
           <TextAction label="New checklist item" button="Add item" pending={live?.pending} onSave={(text) => operate({ type: 'check-add', id: task.id, text })} />}
       </Section>
-      {!live && <Section title="Submission history">
+      {(!live || live.approvals) && <Section title="Submission history">
         {!history.length && <Empty>No submissions yet.</Empty>}
         <ul className="divide-y divide-gray-100">{history.map((item) => <li key={item.id} className={rowStyle}>
-          <Link className={linkStyle} to={submissionPath(item.id)}>{dateLabel(item.at)} · {item.status}</Link>
+          <Link className={linkStyle} to={submissionPath(item.id)}>{item.version ? 'Version ' + item.version + ' · ' : ''}{dateLabel(item.at)} · {item.status}</Link>
           <span className="text-sm text-gray-600">{personName(data, item.personId)}</span>
         </li>)}</ul>
       </Section>}
@@ -300,13 +301,18 @@ export function TaskDetail({ task, data, operate, live, personal = false }: Task
       </li>)}</ul>
     </Section>
     {editing && canManage && <TaskEditor task={task} data={data} operate={operate} live={live} onClose={() => setEditing(false)} />}
-    {submitting && <PreviewSheet title="Submit work for review" onClose={() => setSubmitting(false)}>
+    {submitting && <PreviewSheet title="Submit work for review" onClose={() => { if (!live?.pending) setSubmitting(false) }}>
       <form className="space-y-4" onSubmit={submit}>
         <div><Label htmlFor="submit-description">Submitted work description</Label>
-          <Textarea id="submit-description" name="description" required rows={4} data-preview-focus /></div>
-        <div><Label htmlFor="submit-attachments">Simulated attachment names</Label>
-          <Input id="submit-attachments" name="attachments" placeholder="handoff.pdf, checklist.xlsx" /></div>
-        <Button type="submit">Send for review</Button>
+          <Textarea id="submit-description" name="description" required maxLength={live ? 8000 : undefined} rows={4} data-preview-focus /></div>
+        {live ? <div><Label htmlFor="submit-attachments">Supporting links</Label>
+          <Textarea id="submit-attachments" name="attachments" rows={3} aria-describedby="submission-link-help" />
+          <p id="submission-link-help" className="mt-1 text-sm text-gray-600">
+            Add one HTTPS link per line, up to 10. Use links without query strings or fragments. Set file access in the source service.
+          </p></div> : <div><Label htmlFor="submit-attachments">Simulated attachment names</Label>
+          <Input id="submit-attachments" name="attachments" placeholder="handoff.pdf, checklist.xlsx" /></div>}
+        {live?.error && <p role="alert" className="text-sm text-error-700">{live.error}</p>}
+        <Button type="submit" disabled={live?.pending}>{live?.pending ? 'Sending…' : 'Send for review'}</Button>
       </form>
     </PreviewSheet>}
   </div>
