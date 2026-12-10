@@ -31,6 +31,7 @@ export interface Task extends TaskFields {
 }
 export interface Submission {
   id: string
+  version?: number
   taskId: string
   personId: string
   description: string
@@ -55,7 +56,7 @@ export type TaskAction =
   | { type: 'status'; id: string; status: 'To Do' | 'In Progress' }
   | { type: 'check'; id: string; itemId: string; done?: boolean }
   | { type: 'check-add'; id: string; text: string }
-  | { type: 'submit'; id: string; text: string; attachments: string[] }
+  | { type: 'submit'; id: string; text: string; attachments: string[]; previousSubmissionId?: string }
   | { type: 'review'; id: string; submissionId: string; approved: boolean; feedback: string }
   | { type: 'person'; personId: string }
   | { type: 'invite'; name: string; email: string; departmentId: string }

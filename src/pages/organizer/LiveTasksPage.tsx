@@ -5,25 +5,27 @@ import { LoadingState } from '@/components/ui/States'
 import { useAuth } from '@/context/AuthContext'
 import { useOrganizer } from '@/context/OrganizerContext'
 import { canManageDepartments } from '@/lib/departments'
+import { liveApprovalsEnabled } from '@/lib/departmentPreview'
 import { canCreateTask, canManageTask, loadEligibleTaskAssignees, loadTasks, writeTask, type TaskWorkspace } from '@/lib/tasks'
 import type { OrgRole } from '@/lib/supabase'
 import MyTasksPreview from '@/preview/MyTasksPreview'
+import ApprovalsPreview from '@/preview/ApprovalsPreview'
 import TasksPreview from '@/preview/TasksPreview'
 import type { TaskAction } from '@/preview/operationsModel'
 
-export default function LiveTasksPage({ personal = false }: { personal?: boolean }) {
+export default function LiveTasksPage({ personal = false, approvals = false }: { personal?: boolean; approvals?: boolean }) {
   const { user } = useAuth()
   const { organization, role, loading } = useOrganizer()
-  const { taskId, personalTaskId } = useParams()
+  const { taskId, personalTaskId, submissionId } = useParams()
   const detailId = personal ? personalTaskId : taskId
   if (loading) return <LoadingState message="Loading workspace…" />
   if (!organization || !role || !user) return <p role="alert">Select an organization you belong to before opening tasks.</p>
-  return <LiveTaskWorkspace key={JSON.stringify([user.id, organization.id, role, personal, detailId])}
-    organizationId={organization.id} personId={user.id} role={role} personal={personal} detailId={detailId} />
+  return <LiveTaskWorkspace key={JSON.stringify([user.id, organization.id, role, personal, approvals, detailId, submissionId])}
+    organizationId={organization.id} personId={user.id} role={role} personal={personal} detailId={detailId} approvals={approvals} />
 }
 
-function LiveTaskWorkspace({ organizationId, personId, role, personal, detailId }: {
-  organizationId: string; personId: string; role: OrgRole; personal: boolean; detailId?: string
+function LiveTaskWorkspace({ organizationId, personId, role, personal, detailId, approvals }: {
+  organizationId: string; personId: string; role: OrgRole; personal: boolean; detailId?: string; approvals: boolean
 }) {
   const [data, setData] = useState<TaskWorkspace>()
   const [loadError, setLoadError] = useState('')
@@ -36,12 +38,12 @@ function LiveTaskWorkspace({ organizationId, personId, role, personal, detailId 
   useEffect(() => {
     let current = true
     mounted.current = true
-    loadTasks(organizationId, role, personId, personal, detailId).then(
+    loadTasks(organizationId, role, personId, personal, detailId, approvals).then(
       (result) => { if (current) setData(result) },
       (error: Error) => { if (current) setLoadError(error.message) },
     )
     return () => { current = false; mounted.current = false }
-  }, [organizationId, role, personId, personal, detailId, attempt])
+  }, [organizationId, role, personId, personal, detailId, approvals, attempt])
 
   async function operate(action: TaskAction) {
     if (writing.current) return false
@@ -53,7 +55,7 @@ function LiveTaskWorkspace({ organizationId, personId, role, personal, detailId 
       await writeTask(organizationId, action, create)
       if (!mounted.current) return false
       try {
-        setData(await loadTasks(organizationId, role, personId, personal, detailId))
+        setData(await loadTasks(organizationId, role, personId, personal, detailId, approvals))
       } catch (error) {
         setLoadError(error instanceof Error ? error.message : 'Could not refresh tasks.')
       }
@@ -77,11 +79,14 @@ function LiveTaskWorkspace({ organizationId, personId, role, personal, detailId 
   return <>
     {mutationError && <p role="alert" className="mb-4 text-sm text-error-700">{mutationError}</p>}
     {pending && <p role="status" className="mb-4 text-sm text-gray-600">Saving task changes…</p>}
-    <Page data={data} operate={operate} live={{
+    {liveApprovalsEnabled && approvals ? <ApprovalsPreview data={data} operate={operate} live={{
+      pending, error: mutationError, canReview: (task) => canManageTask(data, role, task),
+    }} /> : <Page data={data} operate={operate} live={{
+      approvals: liveApprovalsEnabled,
       pending, error: mutationError, canCreate: canCreateTask(data, role), requiresEvent: !canManageDepartments(role),
       loadEligibleAssignees: loadEligibleTaskAssignees,
       canManage: (task) => canManageTask(data, role, task),
       canProgress: (task) => canManageTask(data, role, task) || (!task.eventId && task.personId === personId),
-    }} />
+    }} />}
   </>
 }

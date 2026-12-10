@@ -1,5 +1,5 @@
 import { Link, useMatch, useNavigate, type LinkProps } from 'react-router-dom'
-import { demoPath, departmentsPath, liveDepartmentsEnabled, liveTasksEnabled, sampleDepartmentsPath } from '@/lib/departmentPreview'
+import { demoPath, departmentsPath, liveApprovalsEnabled, liveDepartmentsEnabled, liveTasksEnabled, sampleDepartmentsPath } from '@/lib/departmentPreview'
 import { useDepartmentPreview } from './departments/DepartmentScope'
 
 export function useIsolatedDemo() {
@@ -11,10 +11,13 @@ function useSamplePreviewPath() {
   const context = useDepartmentPreview()
   const liveTaskRoute = useMatch('/organizer/tasks/*')
   const liveMineRoute = useMatch('/organizer/my-tasks/*')
+  const liveApprovalRoute = useMatch('/organizer/approvals/*')
   return (to: string) => {
     if (isolated) return demoPath + to.slice('/organizer'.length)
     if (liveTasksEnabled && (liveTaskRoute || liveMineRoute)) return to
+    if (liveApprovalsEnabled && liveApprovalRoute) return to
     if (liveTasksEnabled && context?.unified) to = to.replace(/^\/organizer\/(tasks|my-tasks)(?=\/|$)/, '/organizer/sample-$1')
+    if (liveApprovalsEnabled && context?.unified) to = to.replace(/^\/organizer\/approvals(?=\/|$)/, '/organizer/sample-approvals')
     if (liveDepartmentsEnabled && (to === departmentsPath || to.startsWith(departmentsPath + '/'))) {
       return sampleDepartmentsPath + to.slice(departmentsPath.length)
     }

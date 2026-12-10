@@ -58,6 +58,11 @@ production bundle locally, build with `VITE_RALLY_LIVE_TASKS=1`,
 The `--production` suite checks that a build with the live flags disabled
 keeps the task routes out of production.
 
+For B04, run `node tests/browser/departments-preview.cjs --live-approvals`.
+Use `--live-approvals-production` against a local production build with both
+`VITE_RALLY_LIVE_APPROVALS=1` and `VITE_RALLY_LIVE_TASKS=1`, using the same
+loopback Supabase settings.
+
 From the feature worktree, install the locked dependencies with `npm ci`.
 Run `node tests/browser/departments-preview.cjs --review` to open the guarded
 organizer workspace in a local Chrome window with a synthetic sign-in. Use

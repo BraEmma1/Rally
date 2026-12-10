@@ -34,7 +34,7 @@ import {
 import { cn } from '@/lib/utils'
 import { workspaceScopeKey } from '@/lib/workspaces'
 import { demoEntryEnabled, demoPath, departmentPreviewEnabled, departmentsPath, liveDepartmentsEnabled, liveTasksEnabled, unifiedOrganizerEnabled, workspaceDestination } from '@/lib/departmentPreview'
-import { operationsNav, taskNavItems } from '@/lib/operationsNav'
+import { operationsNav, liveTaskNavItems } from '@/lib/operationsNav'
 import { LoadingState } from '@/components/ui/States'
 
 const DepartmentScope = departmentPreviewEnabled && !unifiedOrganizerEnabled
@@ -48,7 +48,7 @@ const navItems = [
   { to: '/organizer/partners', label: 'Partners', icon: Handshake, end: false },
   { to: '/organizer/team', label: 'Team', icon: Users, end: false },
   ...((departmentPreviewEnabled || liveDepartmentsEnabled) ? [{ to: departmentsPath, label: 'Departments', icon: Layers3, end: false }] : []),
-  ...(liveTasksEnabled ? taskNavItems : []),
+  ...(liveTasksEnabled ? liveTaskNavItems : []),
   { to: '/organizer/invitations', label: 'My invitations', icon: Mail, end: false },
   { to: '/organizer/settings', label: 'Settings', icon: Settings, end: false },
 ]
