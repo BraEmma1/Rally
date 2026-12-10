@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from 'react'
+import { useId, type ComponentType, type ReactNode } from 'react'
 import { PreviewLink as Link } from './previewRouting'
 import { Badge } from '@/components/ui/Badge'
 import { departmentsPath } from '@/lib/departmentPreview'
@@ -47,10 +47,14 @@ export function Empty({ children }: { children: ReactNode }) {
   return <p className="py-4 text-sm text-gray-600">{children}</p>
 }
 
-export function Metrics({ items }: { items: { label: string; value: number | string; to?: string }[] }) {
+type MetricLink = ComponentType<{ to: string; className?: string; children: ReactNode }>
+
+// Live views pass the router's own Link so their destinations are never
+// rewritten to sample routes.
+export function Metrics({ items, linkAs: To = Link }: { items: { label: string; value: number | string; to?: string }[]; linkAs?: MetricLink }) {
   return <dl className="grid grid-cols-2 overflow-hidden rounded-lg border border-gray-200 bg-gray-200 gap-px xl:grid-cols-4">
     {items.map(({ label, value, to }) => <div key={label} className="bg-white p-3 sm:p-4">
-      <dt className="text-sm text-gray-600">{to ? <Link className={linkStyle} to={to}>{label}</Link> : label}</dt>
+      <dt className="text-sm text-gray-600">{to ? <To className={linkStyle} to={to}>{label}</To> : label}</dt>
       <dd className="mt-1 text-xl font-semibold text-rally-navy">{value}</dd>
     </div>)}
   </dl>

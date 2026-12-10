@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import {
   Archive,
@@ -57,6 +57,12 @@ import { EventExhibitorsPanel } from '@/components/organizer/EventExhibitorsPane
 import { EventPartnersPanel } from '@/components/organizer/EventPartnersPanel'
 import { RegistrationFormPanel } from '@/components/organizer/RegistrationFormPanel'
 import { RegistrationAnswersPanel } from '@/components/organizer/RegistrationAnswersPanel'
+import { liveOperationsEnabled } from '@/lib/departmentPreview'
+
+// B05 live Event Operations. Out of the bundle unless its flag is enabled.
+const EventOperationsPanel = liveOperationsEnabled
+  ? lazy(() => import('@/pages/organizer/operations/EventOperationsPanel'))
+  : null
 
 type Tab =
   | 'overview'
@@ -69,6 +75,7 @@ type Tab =
   | 'exhibitors'
   | 'partners'
   | 'invitations'
+  | 'operations'
 
 const TABS: { key: Tab; label: string }[] = [
   { key: 'overview', label: 'Overview' },
@@ -84,6 +91,9 @@ const TABS: { key: Tab; label: string }[] = [
   // thing from the exhibitor directory above; the two share nothing.
   { key: 'partners', label: 'Partners' },
   { key: 'invitations', label: 'Invitations' },
+  // Department, task and approval records for this event (B01–B04). Only for
+  // events that belong to an organization.
+  ...(EventOperationsPanel ? [{ key: 'operations' as const, label: 'Operations' }] : []),
 ]
 
 const TAB_KEYS = new Set<string>(TABS.map((t) => t.key))
@@ -524,7 +534,7 @@ export default function EventDetailPage({ extension }: { extension?: EventExtens
 
       <div className="-mx-4 overflow-x-auto px-4 md:mx-0 md:px-0">
         <div className="flex w-max gap-1 border-b border-gray-200 md:w-full">
-          {TABS.map((t) => (
+          {TABS.filter((t) => t.key !== 'operations' || event.organization_id).map((t) => (
             <button
               key={t.key}
               onClick={() => setTab(t.key)}
@@ -824,6 +834,13 @@ export default function EventDetailPage({ extension }: { extension?: EventExtens
       {tab === 'exhibitors' && <EventExhibitorsPanel event={event} manages={manages} />}
 
       {tab === 'partners' && <EventPartnersPanel event={event} manages={manages} />}
+
+      {tab === 'operations' && EventOperationsPanel && event.organization_id && (
+        <Suspense fallback={<LoadingState message="Loading event operations…" />}>
+          <EventOperationsPanel eventId={event.id} organizationId={event.organization_id}
+            role={roleInEventOrganization} archived={archived} />
+        </Suspense>
+      )}
 
       {tab === 'invitations' && (
         <div className="space-y-4">
