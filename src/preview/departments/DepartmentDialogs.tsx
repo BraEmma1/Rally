@@ -18,8 +18,13 @@ function DialogContents({ children }: { children: ReactNode }) {
     }
     const targets = () => Array.from(dialog.querySelectorAll<HTMLElement>(focusable))
       .filter((item) => item.getAttribute('aria-hidden') !== 'true' && item.tabIndex >= 0 && item.getClientRects().length)
+    // Initial focus waits a frame for the dialog to lay out. Someone who has already
+    // focused a field inside it by then keeps that focus: moving it would send their
+    // next keystrokes (or an automated fill's text) into a different field.
     const frame = requestAnimationFrame(() => {
-      if (top()) (dialog.querySelector<HTMLElement>('[data-preview-focus]') ?? targets()[0])?.focus()
+      if (top() && !dialog.contains(document.activeElement)) {
+        (dialog.querySelector<HTMLElement>('[data-preview-focus]') ?? targets()[0])?.focus()
+      }
     })
     function keepFocus(event: KeyboardEvent) {
       if (event.key !== 'Tab' || !top()) return
@@ -39,6 +44,10 @@ function DialogContents({ children }: { children: ReactNode }) {
       cancelAnimationFrame(frame)
       document.removeEventListener('keydown', keepFocus)
       requestAnimationFrame(() => {
+        // Only a dialog that has really closed hands focus back. When the effect is
+        // merely re-run (React StrictMode runs effects twice), the dialog is still on
+        // screen and someone may already be typing in it.
+        if (dialog.isConnected) return
         if (opener?.isConnected) opener.focus()
         else if (document.activeElement === document.body) {
           document.getElementById('department-heading')?.focus()

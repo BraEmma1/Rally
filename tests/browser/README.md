@@ -74,6 +74,28 @@ switching, a failed load and sample isolation. Use
 same loopback Supabase settings. A build with `VITE_RALLY_LIVE_OPERATIONS=1`
 and the B01–B04 flags disabled must still pass `--production`.
 
+For B06 Finance, run `node tests/browser/live-finance.cjs`. It starts its own
+Vite server with `VITE_RALLY_LIVE_DEPARTMENTS=1` and `VITE_RALLY_LIVE_FINANCE=1`
+and covers the owner's budget, expense (record, correct, void), request (no
+self-review, approve, settle) and revenue (add, receive) flows with their exact
+payloads (no actor fields), the totals afterwards, reports and history, the
+event Finance tab (including an archived event), an event manager's restricted
+view (no reads of budgets, expenses or revenue), a failed load with Retry, a
+refused write, empty states, sample isolation and the 320px layout. It reads
+finances only through `get_finance_snapshot` (a direct table read fails the
+suite). It checks the correction payload in full, including a deterministic
+focus check: a field focused before a sheet's first frame keeps focus, which is
+what once sent an old amount. It checks the settlement wording, reports that
+flag unbudgeted spending per event, the Ghana business date in a UTC+14 browser,
+and network faults: a lost response confirmed from a fresh snapshot, a dropped
+request retried with the same id, a lost response whose confirmation also fails
+and is retried safely, and a lost settlement response. A slow confirming read
+must keep the form saving and refuse a second submission until it finishes, and
+a record already saved under the form's id with other details must never be
+confirmed as the new attempt.
+`node tests/browser/live-finance.cjs --production` builds the app with the flag
+on and off and checks the live route, navigation, event tab and bundled RPC.
+
 From the feature worktree, install the locked dependencies with `npm ci`.
 Run `node tests/browser/departments-preview.cjs --review` to open the guarded
 organizer workspace in a local Chrome window with a synthetic sign-in. Use

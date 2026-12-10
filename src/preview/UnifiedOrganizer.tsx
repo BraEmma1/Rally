@@ -1,4 +1,4 @@
-import { liveDepartmentsEnabled, liveOperationsEnabled } from '@/lib/departmentPreview'
+import { liveDepartmentsEnabled, liveFinanceEnabled, liveOperationsEnabled } from '@/lib/departmentPreview'
 import { useEffect, type ReactNode } from 'react'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { useOrganizer } from '@/context/OrganizerContext'
@@ -77,7 +77,8 @@ export function UnifiedTeam() {
 // sample one, and no sample scenario is bound to the real event for it.
 const tabs = [
   ...(liveOperationsEnabled ? [] : [{ key: 'operations', label: 'Operations' }] as const),
-  { key: 'finance', label: 'Finance' },
+  // With live Finance the event's own Finance tab replaces the sample one.
+  ...(liveFinanceEnabled ? [] : [{ key: 'finance', label: 'Finance' }] as const),
   { key: 'procurement', label: 'Procurement' },
   { key: 'logistics', label: 'Logistics' },
   { key: 'analytics', label: 'Analytics' },

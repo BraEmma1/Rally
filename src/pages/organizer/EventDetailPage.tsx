@@ -57,11 +57,15 @@ import { EventExhibitorsPanel } from '@/components/organizer/EventExhibitorsPane
 import { EventPartnersPanel } from '@/components/organizer/EventPartnersPanel'
 import { RegistrationFormPanel } from '@/components/organizer/RegistrationFormPanel'
 import { RegistrationAnswersPanel } from '@/components/organizer/RegistrationAnswersPanel'
-import { liveOperationsEnabled } from '@/lib/departmentPreview'
+import { liveFinanceEnabled, liveOperationsEnabled } from '@/lib/departmentPreview'
 
 // B05 live Event Operations. Out of the bundle unless its flag is enabled.
 const EventOperationsPanel = liveOperationsEnabled
   ? lazy(() => import('@/pages/organizer/operations/EventOperationsPanel'))
+  : null
+// B06 live Finance for this event. Out of the bundle unless its flag is enabled.
+const EventFinancePanel = liveFinanceEnabled
+  ? lazy(() => import('@/pages/organizer/finance/EventFinancePanel'))
   : null
 
 type Tab =
@@ -76,6 +80,7 @@ type Tab =
   | 'partners'
   | 'invitations'
   | 'operations'
+  | 'finance'
 
 const TABS: { key: Tab; label: string }[] = [
   { key: 'overview', label: 'Overview' },
@@ -94,6 +99,8 @@ const TABS: { key: Tab; label: string }[] = [
   // Department, task and approval records for this event (B01–B04). Only for
   // events that belong to an organization.
   ...(EventOperationsPanel ? [{ key: 'operations' as const, label: 'Operations' }] : []),
+  // Budget, expenses, requests and revenue for this event (B06). Organization events only.
+  ...(EventFinancePanel ? [{ key: 'finance' as const, label: 'Finance' }] : []),
 ]
 
 const TAB_KEYS = new Set<string>(TABS.map((t) => t.key))
@@ -534,7 +541,7 @@ export default function EventDetailPage({ extension }: { extension?: EventExtens
 
       <div className="-mx-4 overflow-x-auto px-4 md:mx-0 md:px-0">
         <div className="flex w-max gap-1 border-b border-gray-200 md:w-full">
-          {TABS.filter((t) => t.key !== 'operations' || event.organization_id).map((t) => (
+          {TABS.filter((t) => (t.key !== 'operations' && t.key !== 'finance') || event.organization_id).map((t) => (
             <button
               key={t.key}
               onClick={() => setTab(t.key)}
@@ -838,6 +845,13 @@ export default function EventDetailPage({ extension }: { extension?: EventExtens
       {tab === 'operations' && EventOperationsPanel && event.organization_id && (
         <Suspense fallback={<LoadingState message="Loading event operations…" />}>
           <EventOperationsPanel eventId={event.id} organizationId={event.organization_id}
+            role={roleInEventOrganization} archived={archived} />
+        </Suspense>
+      )}
+
+      {tab === 'finance' && EventFinancePanel && event.organization_id && (
+        <Suspense fallback={<LoadingState message="Loading event finances…" />}>
+          <EventFinancePanel eventId={event.id} organizationId={event.organization_id}
             role={roleInEventOrganization} archived={archived} />
         </Suspense>
       )}

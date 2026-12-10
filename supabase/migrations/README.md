@@ -81,6 +81,68 @@ their existing RLS and the existing `event_team_list` and
 with `VITE_RALLY_LIVE_DEPARTMENTS`, `VITE_RALLY_LIVE_TASKS` and
 `VITE_RALLY_LIVE_APPROVALS` enabled in an environment where B01–B04 are applied.
 
+## B06 finance management
+
+`20261204000000_finance_management.sql` follows B04 and needs B01 (it attributes
+spending to departments). It adds six tables, all in GHS, with amounts as
+integer pesewas between 1 and 100,000,000,000 (GHS 1,000,000,000.00):
+
+- `event_budgets`: one approved budget per event, with a `version` for
+  optimistic concurrency.
+- `event_budget_allocations`: one row per department and category, from the
+  existing Finance categories. A deferred constraint trigger keeps the total
+  allocated at or below the event budget.
+- `finance_expense_requests`: Pending, Approved, Rejected or Settled. A
+  decision records its reviewer, time and comment. The reviewer must differ
+  from the requester.
+- `finance_expenses`: direct expenses, and settlements of approved requests
+  (`source = 'request'`). A partial unique index allows one live settlement per
+  request. A deferred trigger keeps a Settled request and its live settlement in
+  step, so settlement converts the commitment into an actual expense in one
+  transaction and never counts it twice.
+- `finance_revenue`: expected revenue from the existing revenue sources, and
+  receipt confirmation.
+- `finance_activity`: an append-only history of every change, with the actor,
+  reason or comment, and the record before and after.
+
+Every relationship (event, department, request) uses a composite foreign key
+that includes `organization_id`, so a record cannot point into another
+organization. Payment and receipt dates use the Ghana business date
+(`finance_business_date()`, Africa/Accra, UTC+0 without daylight saving): they
+may be today or earlier there, whatever the server or session time zone. Expected
+revenue dates may be in the future. Nothing is deleted: expenses and revenue are
+corrected (with a reason) or voided (with a reason and the voider), and voided
+records stay visible but count in no total. A settlement always records the
+approved amount, department and category, and a correction may change only its
+description and payment date. Voiding a settlement returns its request to
+Approved, and settling it again records the same approved amount; there are no
+partial settlements and an approved request is never changed. Guard triggers refuse
+deletes, edits to a voided record, changes to a decided request, edits to the
+history, and every update that does not advance `version` by one.
+
+Clients have SELECT on the six tables under RLS. Owners and administrators read
+their organization's finances. Everyone else reads only the expense requests
+they submitted, and those requests' history. The app reads through
+`get_finance_snapshot(uuid)`, a `SECURITY INVOKER` function (so the same
+policies decide every row) that returns all six record sets from one statement,
+and therefore one MVCC snapshot: a settlement or void committing during the read
+cannot make the totals count an amount twice or not at all. Every write goes through
+`change_event_finance(uuid, text, jsonb)`, which takes the actor from the session,
+locks the authority rows in the B03/B04 order (department, event, account,
+membership, department link, event assignment) before the finance record, and
+refuses archived events. Creating an expense, request or revenue record is
+idempotent per client-chosen id: the same person resending the same creation (for
+example after a lost response, or concurrently) gets the original id back with no
+second record or history entry, and any other reuse of the id is refused. Owners
+and administrators manage budgets, expenses,
+reviews, settlements and revenue. An event manager may submit a request for an
+event they manage, against a department assigned to that event. Department
+leadership grants nothing.
+
+Enable `VITE_RALLY_LIVE_FINANCE` only with `VITE_RALLY_LIVE_DEPARTMENTS`, in an
+environment where B01 and B06 are applied and verified. The sample Finance module
+stays on `/organizer/sample-finance` in the loopback unified workspace.
+
 ## Why the numbering diverged
 
 The early history was renumbered in the repository into a tidy ladder

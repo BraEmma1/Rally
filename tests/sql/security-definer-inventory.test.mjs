@@ -58,6 +58,9 @@ const AUTHENTICATED_DEFINER = [
   'change_organization_task(uuid,uuid,text,jsonb)',
   'change_task_submission(uuid,uuid,uuid,text,text,text[],text)',
   'task_eligible_assignees(uuid,uuid,uuid)',
+  // B06 (20261204000000): the only finance write path. Authority comes from locked account,
+  // membership and event-team rows: owners and admins, or an event's manager submitting a request.
+  'change_event_finance(uuid,text,jsonb)',
   'check_in_event_attendee(uuid,uuid)',
   'connect_with_event_attendee(uuid,uuid,text)',
   'create_direct_conversation(uuid,uuid)',
