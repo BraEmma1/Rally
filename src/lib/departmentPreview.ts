@@ -11,6 +11,16 @@ export const operationsPath = '/organizer/operations'
 // B06 attributes spending to live departments, so it needs them as well.
 export const liveFinanceEnabled = liveDepartmentsEnabled && import.meta.env.VITE_RALLY_LIVE_FINANCE === '1'
 export const financePath = '/organizer/finance'
+// B07 posts supplier payments to live Finance, so it needs live Finance (and Departments).
+export const liveProcurementEnabled = liveFinanceEnabled && import.meta.env.VITE_RALLY_LIVE_PROCUREMENT === '1'
+export const procurementPath = '/organizer/procurement'
+// Live Procurement destinations; these never pass through the sample route adapter.
+export function procurementLink(section = '', eventId = '', selection: Record<string, string | undefined> = {}) {
+  const params = new URLSearchParams(eventId ? { event: eventId } : {})
+  for (const [key, value] of Object.entries(selection)) if (value) params.set(key, value)
+  const query = params.toString()
+  return procurementPath + (section ? '/' + section : '') + (query ? '?' + query : '')
+}
 export const sampleDepartmentsPath = liveDepartmentsEnabled ? '/organizer/sample-departments' : departmentsPath
 
 function isLoopback(hostname: string) {
@@ -44,8 +54,9 @@ export function workspaceDestination(pathname: string): string {
   if (liveApprovalsEnabled && /^\/organizer\/approvals(?:\/|$)/.test(pathname)) return '/organizer/approvals'
   if (liveOperationsEnabled && /^\/organizer\/operations(?:\/|$)/.test(pathname)) return operationsPath
   if (liveFinanceEnabled && /^\/organizer\/finance(?:\/|$)/.test(pathname)) return financePath
+  if (liveProcurementEnabled && /^\/organizer\/procurement(?:\/|$)/.test(pathname)) return procurementPath
   if (unifiedOrganizerEnabled) {
-    const match = /^\/organizer\/(departments|sample-departments|tasks|my-tasks|sample-tasks|sample-my-tasks|approvals|sample-approvals|finance|sample-finance|procurement|logistics|analytics|operations|sample-operations)(?:\/|$)/.exec(pathname)
+    const match = /^\/organizer\/(departments|sample-departments|tasks|my-tasks|sample-tasks|sample-my-tasks|approvals|sample-approvals|finance|sample-finance|procurement|sample-procurement|logistics|analytics|operations|sample-operations)(?:\/|$)/.exec(pathname)
     if (match) return '/organizer/' + match[1]
     if (pathname.startsWith('/organizer/team/sample')) return '/organizer/team'
   }

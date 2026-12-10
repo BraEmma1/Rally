@@ -166,3 +166,44 @@ agent has released or acquired the branch and worktree.
   deployed. The migration is not applied to any hosted project.
 - **Exact next action** — independent review; then, with owner approval, the
   rally-dev steps listed in the previous entry.
+
+## B07 Procurement Management backend — 2026-12-10 UTC
+
+- **Agent and handoff state** — Claude Code built B07 on
+  `feat/procurement-management` from `development` at `bc868db` (B06 merged)
+  and released the branch for independent review. No other editor was active on
+  it. No B07 branch existed locally or on the remote before this work.
+- **Worktree** — the B07 files are committed. The owner's own uncommitted files
+  (`.impeccable/config.json`, `design-reference/`, `docs/test-data/`) are left
+  as they were and are not part of the branch.
+- **Completed** — migration `20261205000000_procurement_management.sql`
+  (suppliers, requests, quotations, decisions, purchase orders with
+  organization-scoped numbers, deliveries, payments, counters and history; one
+  definer write `change_procurement`; the invoker read
+  `get_procurement_snapshot`; `get_finance_snapshot` extended with purchase
+  orders; `guard_finance_update` extended). A supplier payment is one B06
+  finance expense, and voiding the payment voids that expense in the same
+  transaction. Seven live Procurement screens and the event Procurement tab are
+  behind `VITE_RALLY_LIVE_PROCUREMENT`, which also needs the Departments and
+  Finance flags. Finance lists supplier payments, links to them, and counts open
+  orders' unpaid balances as commitments. See `supabase/migrations/README.md`.
+- **Tests** — on the dirty tree before commit:
+  - every PGlite SQL suite, including `procurement-management.test.mjs` and the
+    definer inventory, now at 114
+  - all seven native PostgreSQL suites, including
+    `procurement-management-concurrency.pg.mjs` (27 checks)
+  - `npm run test:unit` (175)
+  - `live-procurement.cjs` (17) and `--production` (3)
+  - `live-finance.cjs` (19) and `--production` (3)
+  - production builds with every live flag on and with every flag off
+- **Known limitations** —
+  - one purchase order per request
+  - no refunds for cancelled orders: payments already made stay as actual
+    expenses
+  - event managers cannot correct or cancel their submitted requests
+- **Delivery state** — committed and pushed to a draft PR targeting
+  `development`. Not merged or deployed. The migration is not applied to any
+  hosted project.
+- **Exact next action** — independent review. Applying the migration to
+  rally-dev, enabling the flag, merging and starting B08 each need owner
+  approval.

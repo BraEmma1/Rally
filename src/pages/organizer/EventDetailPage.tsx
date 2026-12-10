@@ -57,7 +57,7 @@ import { EventExhibitorsPanel } from '@/components/organizer/EventExhibitorsPane
 import { EventPartnersPanel } from '@/components/organizer/EventPartnersPanel'
 import { RegistrationFormPanel } from '@/components/organizer/RegistrationFormPanel'
 import { RegistrationAnswersPanel } from '@/components/organizer/RegistrationAnswersPanel'
-import { liveFinanceEnabled, liveOperationsEnabled } from '@/lib/departmentPreview'
+import { liveFinanceEnabled, liveOperationsEnabled, liveProcurementEnabled } from '@/lib/departmentPreview'
 
 // B05 live Event Operations. Out of the bundle unless its flag is enabled.
 const EventOperationsPanel = liveOperationsEnabled
@@ -66,6 +66,10 @@ const EventOperationsPanel = liveOperationsEnabled
 // B06 live Finance for this event. Out of the bundle unless its flag is enabled.
 const EventFinancePanel = liveFinanceEnabled
   ? lazy(() => import('@/pages/organizer/finance/EventFinancePanel'))
+  : null
+// B07 live Procurement for this event. Out of the bundle unless its flag is enabled.
+const EventProcurementPanel = liveProcurementEnabled
+  ? lazy(() => import('@/pages/organizer/procurement/EventProcurementPanel'))
   : null
 
 type Tab =
@@ -81,6 +85,7 @@ type Tab =
   | 'invitations'
   | 'operations'
   | 'finance'
+  | 'procurement'
 
 const TABS: { key: Tab; label: string }[] = [
   { key: 'overview', label: 'Overview' },
@@ -101,7 +106,12 @@ const TABS: { key: Tab; label: string }[] = [
   ...(EventOperationsPanel ? [{ key: 'operations' as const, label: 'Operations' }] : []),
   // Budget, expenses, requests and revenue for this event (B06). Organization events only.
   ...(EventFinancePanel ? [{ key: 'finance' as const, label: 'Finance' }] : []),
+  // Requests, quotations, orders, deliveries and supplier payments for this event (B07).
+  ...(EventProcurementPanel ? [{ key: 'procurement' as const, label: 'Procurement' }] : []),
 ]
+
+// Tabs that read organization records, shown only for events that belong to an organization.
+const organizationTabs = new Set<Tab>(['operations', 'finance', 'procurement'])
 
 const TAB_KEYS = new Set<string>(TABS.map((t) => t.key))
 
@@ -541,7 +551,7 @@ export default function EventDetailPage({ extension }: { extension?: EventExtens
 
       <div className="-mx-4 overflow-x-auto px-4 md:mx-0 md:px-0">
         <div className="flex w-max gap-1 border-b border-gray-200 md:w-full">
-          {TABS.filter((t) => (t.key !== 'operations' && t.key !== 'finance') || event.organization_id).map((t) => (
+          {TABS.filter((t) => !organizationTabs.has(t.key) || event.organization_id).map((t) => (
             <button
               key={t.key}
               onClick={() => setTab(t.key)}
@@ -852,6 +862,13 @@ export default function EventDetailPage({ extension }: { extension?: EventExtens
       {tab === 'finance' && EventFinancePanel && event.organization_id && (
         <Suspense fallback={<LoadingState message="Loading event finances…" />}>
           <EventFinancePanel eventId={event.id} organizationId={event.organization_id}
+            role={roleInEventOrganization} archived={archived} />
+        </Suspense>
+      )}
+
+      {tab === 'procurement' && EventProcurementPanel && event.organization_id && (
+        <Suspense fallback={<LoadingState message="Loading event procurement…" />}>
+          <EventProcurementPanel eventId={event.id} organizationId={event.organization_id}
             role={roleInEventOrganization} archived={archived} />
         </Suspense>
       )}

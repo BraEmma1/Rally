@@ -1,5 +1,5 @@
 import { Link, useMatch, useNavigate, type LinkProps } from 'react-router-dom'
-import { demoPath, departmentsPath, liveApprovalsEnabled, liveDepartmentsEnabled, liveFinanceEnabled, liveOperationsEnabled, liveTasksEnabled, sampleDepartmentsPath } from '@/lib/departmentPreview'
+import { demoPath, departmentsPath, liveApprovalsEnabled, liveDepartmentsEnabled, liveFinanceEnabled, liveOperationsEnabled, liveProcurementEnabled, liveTasksEnabled, sampleDepartmentsPath } from '@/lib/departmentPreview'
 import { useDepartmentPreview } from './departments/DepartmentScope'
 
 export function useIsolatedDemo() {
@@ -21,6 +21,8 @@ function useSamplePreviewPath() {
     if (liveOperationsEnabled && context?.unified) to = to.replace(/^\/organizer\/operations(?=\/|$)/, '/organizer/sample-operations')
     // Sample Finance never links into live Finance.
     if (liveFinanceEnabled && context?.unified) to = to.replace(/^\/organizer\/finance(?=[/?#]|$)/, '/organizer/sample-finance')
+    // Sample Procurement never links into live Procurement.
+    if (liveProcurementEnabled && context?.unified) to = to.replace(/^\/organizer\/procurement(?=[/?#]|$)/, '/organizer/sample-procurement')
     if (liveDepartmentsEnabled && (to === departmentsPath || to.startsWith(departmentsPath + '/'))) {
       return sampleDepartmentsPath + to.slice(departmentsPath.length)
     }
@@ -36,6 +38,7 @@ function useSamplePreviewPath() {
         const params = new URLSearchParams(target[2])
         // A real event's Finance tab holds live records only.
         if (liveFinanceEnabled && params.get('tab') === 'finance') return to
+        if (liveProcurementEnabled && params.get('tab') === 'procurement') return to
         if (!params.has('tab')) params.set('tab', 'operations')
         return '/organizer/events/' + encodeURIComponent(eventId) + '?' + params.toString()
       }

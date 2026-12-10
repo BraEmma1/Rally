@@ -34,8 +34,12 @@ export interface LiveExpense {
   description: string
   amount: number
   paidOn: string
-  source: 'direct' | 'request'
+  // 'purchase_order': a supplier payment recorded in Procurement (B07). It is
+  // corrected or voided only there, by voiding the payment.
+  source: 'direct' | 'request' | 'purchase_order'
   requestId: string | null
+  purchaseOrderId: string | null
+  supplierPaymentId: string | null
   recordedBy: string
   version: number
   voided: Voided | null
@@ -69,6 +73,19 @@ export interface LiveRevenue {
   version: number
   voided: Voided | null
 }
+// A purchase order's money as Finance counts it (B07): while open, its unpaid
+// balance is an outstanding commitment; its payments are expenses above.
+export interface FinanceOrder {
+  id: string
+  number: string
+  eventId: string
+  departmentId: string
+  category: FinanceCategory
+  title: string
+  total: number
+  paid: number
+  status: 'Open' | 'Closed' | 'Cancelled'
+}
 export interface FinanceActivity {
   id: string
   eventId: string
@@ -96,6 +113,8 @@ export interface FinanceWorkspace {
   expenses: LiveExpense[]
   requests: LiveRequest[]
   revenue: LiveRevenue[]
+  // Owners and administrators only; empty before the B07 migration.
+  purchaseOrders: FinanceOrder[]
   activity: FinanceActivity[]
 }
 
@@ -148,13 +167,18 @@ async function readAll<T>(read: (from: number, to: number) => PromiseLike<{ data
 
 type Snapshot = {
   budgets: BudgetRow[]; allocations: AllocationRow[]; expenses: ExpenseRow[]; requests: RequestRow[]; revenue: RevenueRow[]
-  activity: ActivityRow[]
+  activity: ActivityRow[]; purchase_orders?: OrderRow[]
+}
+type OrderRow = {
+  id: string; number: string; event_id: string; department_id: string; category: FinanceCategory; title: string
+  total_amount: number; status: FinanceOrder['status']; paid_amount: number
 }
 type BudgetRow = { event_id: string; total_amount: number; version: number; updated_by: string; updated_at: string }
 type AllocationRow = { event_id: string; department_id: string; category: FinanceCategory; amount: number }
 type ExpenseRow = {
   id: string; event_id: string; department_id: string | null; category: FinanceCategory; description: string; amount: number
-  paid_on: string; source: 'direct' | 'request'; request_id: string | null; recorded_by: string; version: number
+  paid_on: string; source: LiveExpense['source']; request_id: string | null; purchase_order_id?: string | null
+  supplier_payment_id?: string | null; recorded_by: string; version: number
   voided_at: string | null; voided_by: string | null; void_reason: string | null
 }
 type RequestRow = {
@@ -220,8 +244,13 @@ export async function loadFinance(organizationId: string, role: OrgRole, personI
     })),
     expenses: expenses.map((row) => ({
       id: row.id, eventId: row.event_id, departmentId: row.department_id, category: row.category, description: row.description,
-      amount: Number(row.amount), paidOn: row.paid_on, source: row.source, requestId: row.request_id, recordedBy: row.recorded_by,
+      amount: Number(row.amount), paidOn: row.paid_on, source: row.source, requestId: row.request_id,
+      purchaseOrderId: row.purchase_order_id ?? null, supplierPaymentId: row.supplier_payment_id ?? null, recordedBy: row.recorded_by,
       version: row.version, voided: voided(row),
+    })),
+    purchaseOrders: (snapshot.purchase_orders ?? []).map((row) => ({
+      id: row.id, number: row.number, eventId: row.event_id, departmentId: row.department_id, category: row.category, title: row.title,
+      total: Number(row.total_amount), paid: Number(row.paid_amount), status: row.status,
     })),
     requests: requests.map((row) => ({
       id: row.id, eventId: row.event_id, departmentId: row.department_id, category: row.category, description: row.description,

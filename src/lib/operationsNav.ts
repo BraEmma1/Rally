@@ -1,5 +1,5 @@
 import { CalendarRange, ChartNoAxesCombined, Gauge, ClipboardCheck, ClipboardList, Handshake, Layers3, LayoutDashboard, ListTodo, PackageCheck, Truck, Wallet, Mail, Settings, UserCircle, Users } from 'lucide-react'
-import { departmentsPath, financePath, liveApprovalsEnabled, liveFinanceEnabled, liveOperationsEnabled, operationsPath } from '@/lib/departmentPreview'
+import { departmentsPath, financePath, liveApprovalsEnabled, liveFinanceEnabled, liveOperationsEnabled, liveProcurementEnabled, operationsPath, procurementPath } from '@/lib/departmentPreview'
 
 const approvalNavItem = { to: '/organizer/approvals', label: 'Approvals', icon: ClipboardCheck, end: false }
 
@@ -13,7 +13,11 @@ const operationsNavItems = liveOperationsEnabled
 export const liveTaskNavItems = [...operationsNavItems, ...taskNavItems, ...(liveApprovalsEnabled ? [approvalNavItem] : [])]
 
 // B06 live Finance for owners, admins and event managers (who see only their own requests).
-export const liveFinanceNavItems = liveFinanceEnabled ? [{ to: financePath, label: 'Finance', icon: Wallet, end: false }] : []
+// B07 live Procurement for owners, admins and event managers (who see only their own requests).
+export const liveFinanceNavItems = [
+  ...(liveFinanceEnabled ? [{ to: financePath, label: 'Finance', icon: Wallet, end: false }] : []),
+  ...(liveProcurementEnabled ? [{ to: procurementPath, label: 'Procurement', icon: PackageCheck, end: false }] : []),
+]
 
 export const operationsNav = [
   { label: 'Workspace', items: [
@@ -33,7 +37,9 @@ export const operationsNav = [
     { to: financePath, label: 'Finance', icon: Wallet },
     // The sample module stays reachable on its own route beside live Finance.
     ...(liveFinanceEnabled ? [{ to: '/organizer/sample-finance', label: 'Sample finance', icon: Wallet }] : []),
-    { to: '/organizer/procurement', label: 'Procurement', icon: PackageCheck },
+    { to: procurementPath, label: 'Procurement', icon: PackageCheck },
+    // The sample module stays reachable on its own route beside live Procurement.
+    ...(liveProcurementEnabled ? [{ to: '/organizer/sample-procurement', label: 'Sample procurement', icon: PackageCheck }] : []),
     { to: '/organizer/logistics', label: 'Logistics', icon: Truck },
     { to: '/organizer/analytics', label: 'Analytics & Reports', icon: ChartNoAxesCombined },
   ] },

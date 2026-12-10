@@ -143,6 +143,101 @@ Enable `VITE_RALLY_LIVE_FINANCE` only with `VITE_RALLY_LIVE_DEPARTMENTS`, in an
 environment where B01 and B06 are applied and verified. The sample Finance module
 stays on `/organizer/sample-finance` in the loopback unified workspace.
 
+## B07 procurement management
+
+`20261205000000_procurement_management.sql` follows B06 and needs B01 and B06.
+It adds nine tables. Amounts are GHS integer pesewas between 1 and
+100,000,000,000, and quantities are whole units between 1 and 1,000,000. The
+service categories stay the existing eight (Catering, Audiovisual, Venues,
+Printing, Branding, Security, Photography, Logistics), and each maps to its
+existing Finance category.
+
+- `procurement_suppliers`: the organization's suppliers. Names are unique among
+  active suppliers, ignoring case and repeated spaces. A supplier is deactivated with a
+  reason, never deleted, and can be reactivated.
+- `procurement_requests`: Pending, Approved, Rejected, Ordered or Cancelled. Each
+  request names an event, a department assigned to that event, a category, a
+  quantity, an estimated total and a required date. It also records the selected
+  quotation.
+- `procurement_quotes`: quotations from active suppliers in the request's
+  category. Each has a quantity, total, delivery date and terms. A quotation is
+  corrected or voided with a reason.
+- `procurement_decisions`: approvals and rejections, each with a comment. An
+  approval stores the exact quotation, supplier, quantity and amount it
+  authorizes. A partial unique index allows one standing decision per request.
+  Changing a request, its selected quotation or the selection supersedes the
+  approval (the decision row stays, marked superseded) and returns the request
+  to Pending. A new decision is then needed. The reviewer must differ from the
+  requester.
+- `purchase_orders`: issued only from the current approval, and only once per
+  request. Each order gets a reference number, unique within the organization
+  (`PO-0001`, `PO-0002`, ...). Numbers are allocated under a row lock in
+  `procurement_counters`, so they have no gaps or duplicates.
+  - An order is Open, Closed or Cancelled. It closes once fully delivered and
+    fully paid, and reopens if a delivery or payment is voided.
+  - Cancelling an Open order needs a reason. Payments already made stay as
+    actual expenses.
+- `procurement_deliveries`, `procurement_payments`: partial or complete, in any
+  order, so deposits before delivery are allowed. Deferred constraint triggers
+  keep the live totals at or below the ordered quantity and the order total, and
+  keep the order's status in step with them. Each is voided with a reason.
+- `procurement_activity`: an append-only history of every change, with the
+  actor, the reason or comment, and the record before and after.
+
+**Finance integration (B06).**
+
+- Requests and quotations are not commitments.
+- An Open order's unpaid balance is an outstanding commitment.
+- Each supplier payment inserts one `finance_expenses` row in the same
+  transaction, so the commitment falls and actual expenses rise by the same
+  amount:
+  - `source = 'purchase_order'`, with the order's event, department and Finance
+    category.
+  - `purchase_order_id` and `supplier_payment_id` point back to the order and
+    payment. A unique index on `supplier_payment_id` stops the same payment from
+    being counted twice.
+- Voiding the payment voids that expense atomically. A constraint trigger keeps
+  the two in step.
+- `guard_finance_update` refuses Finance corrections and voids of these
+  expenses. They change only through Procurement.
+- `get_finance_snapshot` now also returns `purchase_orders`, with each order's
+  paid amount, from the same statement snapshot.
+- B06 expense requests and settlement are unchanged.
+- There is no separate procurement ledger.
+
+**Access.**
+
+- Clients have SELECT on the tables under RLS:
+  - Owners and administrators read their organization's procurement.
+  - Everyone else reads only the requests they submitted, and the history of
+    those requests. They see no suppliers, quotations, decisions, orders,
+    deliveries or payments.
+- The app reads through `get_procurement_snapshot(uuid)`, which is
+  `SECURITY INVOKER` and returns every record set from one statement.
+- Every write goes through `change_procurement(uuid, text, jsonb)`:
+  - It takes the actor from the session.
+  - It locks the authority rows in the B03–B06 order (departments, event,
+    account, membership, department link, event team), then the procurement
+    rows.
+  - It refuses archived events.
+- Owners and administrators may do everything except review their own request.
+- An assigned event manager may only submit requests, for events they manage
+  and for departments assigned to that event. Department leadership grants
+  nothing.
+- Creation is idempotent per client-chosen id. The same person resending the
+  same creation gets the original back. Any other reuse of the id is refused.
+- Edits carry the record's `version`, so a stale correction or review is
+  refused.
+- Delivery and payment dates are Ghana business dates
+  (`finance_business_date()`), and may not be later than today in Ghana.
+- Guard triggers refuse deletes, edits to the history, and updates that do not
+  advance `version` by one.
+
+Enable `VITE_RALLY_LIVE_PROCUREMENT` only together with
+`VITE_RALLY_LIVE_DEPARTMENTS` and `VITE_RALLY_LIVE_FINANCE`, in an environment
+where B01, B06 and B07 are applied and verified. The sample Procurement module
+moves to `/organizer/sample-procurement` in the loopback unified workspace.
+
 ## Why the numbering diverged
 
 The early history was renumbered in the repository into a tidy ladder
