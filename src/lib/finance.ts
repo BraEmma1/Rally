@@ -4,11 +4,15 @@ import type { FinanceCategory, RequestStatus, RevenueSource } from './financeMet
 import { listMembers } from './organizer'
 import { supabase, type OrgRole } from './supabase'
 
-// B06 live Finance. Reads go through the caller's RLS:
+// B06 live Finance. Financial records come from get_finance_snapshot(), one
+// SECURITY INVOKER read in a single database snapshot, so the caller's RLS decides
+// every row and a settlement or void committing mid-read can never be half-seen:
 // - owners and admins read the organization's budgets, expenses, requests, revenue and history;
 // - everyone else (event managers) reads only their own expense requests and their history.
 // Every write is one call to change_event_finance(); the database derives the actor
-// from the session and decides authority.
+// from the session and decides authority. Creations carry a client-chosen id that
+// stays the same across retries, and the database treats a resent creation as the
+// original, so a retry after a lost response never records anything twice.
 
 export interface FinanceEvent { id: string; name: string; lifecycle: EventLifecycle; archived: boolean }
 export interface FinanceDepartment { id: string; name: string; archived: boolean }
@@ -96,12 +100,20 @@ export interface FinanceWorkspace {
 }
 
 export class FinanceAccessError extends Error {}
+// The request may or may not have reached the database (a network failure or a
+// gateway error with no database answer): the write's outcome is unknown.
+export class FinanceUnconfirmedError extends Error {}
 
 type DbError = { code?: string; message: string }
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 const pageSize = 500
 export const activityLimit = 200
+
+// A database (SQLSTATE) or PostgREST answer means the transaction did not commit.
+// Anything else (no code: the request failed in transit or a gateway answered)
+// leaves the outcome unknown.
+const definitive = (error: DbError) => /^[0-9A-Z]{5}$/.test(error.code ?? '') || /^PGRST/.test(error.code ?? '')
 
 export function isFinanceManager(role: OrgRole | null | undefined) {
   return role === 'owner' || role === 'admin'
@@ -113,6 +125,7 @@ function readError(error: DbError) {
 }
 
 export function financeWriteError(error: DbError) {
+  if (!definitive(error)) return new FinanceUnconfirmedError('The connection failed before the result arrived, so this change may or may not have been saved.')
   if (error.code === '42501') {
     return new FinanceAccessError(error.message === 'You cannot review your own expense request.'
       ? error.message : 'You do not have permission for this financial operation. Your access may have changed; refresh and try again.')
@@ -133,6 +146,10 @@ async function readAll<T>(read: (from: number, to: number) => PromiseLike<{ data
   }
 }
 
+type Snapshot = {
+  budgets: BudgetRow[]; allocations: AllocationRow[]; expenses: ExpenseRow[]; requests: RequestRow[]; revenue: RevenueRow[]
+  activity: ActivityRow[]
+}
 type BudgetRow = { event_id: string; total_amount: number; version: number; updated_by: string; updated_at: string }
 type AllocationRow = { event_id: string; department_id: string; category: FinanceCategory; amount: number }
 type ExpenseRow = {
@@ -165,7 +182,7 @@ export async function loadFinance(organizationId: string, role: OrgRole, personI
   const select = (table: string, columns: string) => // The column list is a runtime string; each read names its row type.
     supabase.from(table).select(columns as '*').eq('organization_id', organizationId)
 
-  const [events, members, departments, links, requests] = await Promise.all([
+  const [events, members, departments, links, snapshot] = await Promise.all([
     listOrganizationEvents(organizationId, eventListScope(role)),
     listMembers(organizationId),
     readAll<{ id: string; name: string; archived_at: string | null }>((from, to) =>
@@ -173,25 +190,16 @@ export async function loadFinance(organizationId: string, role: OrgRole, personI
     readAll<{ department_id: string; event_id: string }>((from, to) =>
       select('organization_department_events', 'department_id,event_id')
         .order('department_id').order('event_id').range(from, to)),
-    readAll<RequestRow>((from, to) => {
-      let query = select('finance_expense_requests', 'id,event_id,department_id,category,description,amount,status,requested_by,requested_at,reviewed_by,reviewed_at,review_comment')
-      if (!canManage) query = query.eq('requested_by', personId)
-      return query.order('requested_at', { ascending: false }).order('id').range(from, to)
+    // Every financial record in one database snapshot, decided by the caller's RLS.
+    supabase.rpc('get_finance_snapshot', { p_organization_id: organizationId }).then(({ data, error }) => {
+      if (error) throw readError(error)
+      return data as Snapshot
     }),
   ])
   if (events.error) throw new Error(events.error)
-
-  const [budgets, allocations, expenses, revenue, activity] = canManage ? await Promise.all([
-    readAll<BudgetRow>((from, to) => select('event_budgets', 'event_id,total_amount,version,updated_by,updated_at').order('event_id').range(from, to)),
-    readAll<AllocationRow>((from, to) => select('event_budget_allocations', 'event_id,department_id,category,amount').order('event_id').order('department_id').order('category').range(from, to)),
-    readAll<ExpenseRow>((from, to) => select('finance_expenses', 'id,event_id,department_id,category,description,amount,paid_on,source,request_id,recorded_by,version,voided_at,voided_by,void_reason')
-      .order('paid_on', { ascending: false }).order('id').range(from, to)),
-    readAll<RevenueRow>((from, to) => select('finance_revenue', 'id,event_id,department_id,source,description,amount,status,expected_on,received_on,received_by,recorded_by,version,voided_at,voided_by,void_reason')
-      .order('expected_on', { ascending: false }).order('id').range(from, to)),
-    select('finance_activity', 'id,event_id,entity,entity_id,action,actor_id,reason,created_at,before,after')
-      .order('created_at', { ascending: false }).order('id').limit(activityLimit)
-      .then(({ data, error }) => { if (error) throw readError(error); return (data ?? []) as ActivityRow[] }),
-  ]) : [[], [], [], [], await readRequestActivity(organizationId, requests.map((row) => row.id))]
+  const { budgets, allocations, expenses, revenue, activity } = snapshot
+  // RLS already limits non-managers to their own requests; this only guards the view.
+  const requests = canManage ? snapshot.requests : snapshot.requests.filter((row) => row.requested_by === personId)
 
   const departmentEvents: Record<string, string[]> = {}
   for (const link of links) (departmentEvents[link.department_id] ??= []).push(link.event_id)
@@ -232,19 +240,6 @@ export async function loadFinance(organizationId: string, role: OrgRole, personI
   }
 }
 
-// History for the caller's own requests, in chunks small enough for a URL.
-async function readRequestActivity(organizationId: string, ids: string[]) {
-  const rows: ActivityRow[] = []
-  for (let index = 0; index < ids.length; index += 100) {
-    const chunk = ids.slice(index, index + 100)
-    rows.push(...await readAll<ActivityRow>((from, to) => supabase.from('finance_activity')
-      .select('id,event_id,entity,entity_id,action,actor_id,reason,created_at,before,after')
-      .eq('organization_id', organizationId).eq('entity', 'request').in('entity_id', chunk)
-      .order('created_at', { ascending: false }).order('id').range(from, to)))
-  }
-  return rows.sort((a, b) => b.created_at.localeCompare(a.created_at))
-}
-
 export type FinanceAction =
   | 'budget' | 'expense' | 'correct-expense' | 'void-expense' | 'request' | 'approve' | 'reject' | 'settle'
   | 'revenue' | 'correct-revenue' | 'receive-revenue' | 'void-revenue'
@@ -258,4 +253,18 @@ export async function changeFinance(organizationId: string, action: FinanceActio
   return data as string
 }
 
+// One id per intended creation: a form keeps it for every retry of the same record.
 export const newRecordId = () => crypto.randomUUID()
+
+// After an unconfirmed write, whether the reloaded records show it took effect.
+// Creations are recognised by their client-chosen id; a settlement by its request
+// being settled. Other changes are versioned, so a retry of one that did apply is
+// refused as stale rather than applied twice; they are not auto-confirmed.
+export function financeWriteApplied(data: FinanceWorkspace, action: FinanceAction, payload: Record<string, unknown>) {
+  const id = payload.id
+  if (action === 'expense') return data.expenses.some((row) => row.id === id)
+  if (action === 'request') return data.requests.some((row) => row.id === id)
+  if (action === 'revenue') return data.revenue.some((row) => row.id === id)
+  if (action === 'settle') return data.requests.some((row) => row.id === id && row.status === 'Settled')
+  return false
+}

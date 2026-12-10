@@ -69,8 +69,10 @@ await as(users.owner, 'SELECT change_organization_department($1,$2,$3,$4)', [org
 
 const change = (actor, action, payload, orgId = org) =>
   as(actor, 'SELECT change_event_finance($1,$2,$3) AS id', [orgId, action, JSON.stringify(payload)]).then((rows) => rows[0].id)
-const today = (await sup("SELECT to_char(current_date,'YYYY-MM-DD') AS d"))[0].d
-const future = (await sup("SELECT to_char(current_date + 3,'YYYY-MM-DD') AS d"))[0].d
+// The Ghana business date (Africa/Accra), not the session's current_date.
+const today = (await sup("SELECT to_char(finance_business_date(),'YYYY-MM-DD') AS d"))[0].d
+const tomorrow = (await sup("SELECT to_char(finance_business_date() + 1,'YYYY-MM-DD') AS d"))[0].d
+const future = (await sup("SELECT to_char(finance_business_date() + 3,'YYYY-MM-DD') AS d"))[0].d
 const count = async (actor, table) => (await as(actor, 'SELECT count(*)::int AS n FROM ' + table))[0].n
 
 // ---- budgets and allocations ----------------------------------------------------
@@ -127,7 +129,8 @@ for (const amount of [0, -1, 2.5, 100_000_000_001, null]) {
   await fails(change(users.owner, 'expense', { id: venueDeposit, eventId: summit, departmentId: venue, category: 'Venue',
     description: 'Deposit', amount, date: today }), '23514', /positive GHS amount/)
 }
-for (const date of [future, '2026-02-30', '1999-12-31', 'yesterday', null]) {
+for (const date of [future, tomorrow, '2026-02-30', '2026-13-01', '2026-00-10', '2026-1-5', '20261210', 20261210,
+  '2026-12-10T00:00:00Z', ' 2026-12-10', '', '1999-12-31', '2101-01-01', 'yesterday', null, undefined]) {
   await fails(change(users.owner, 'expense', { id: venueDeposit, eventId: summit, departmentId: venue, category: 'Venue',
     description: 'Deposit', amount: 100, date }), '23514', /date/)
 }
@@ -154,6 +157,82 @@ assert.equal(expense.description, 'Venue deposit')
 assert.equal(expense.recorded_by, users.owner)
 assert.equal(expense.source, 'direct')
 console.log('PASS direct expenses: amount, date, description and department validation, actor from the session, no budget block')
+
+// ---- the business date --------------------------------------------------------------
+const businessDate = async (at) => (await sup("SELECT to_char(finance_business_date($1::timestamptz),'YYYY-MM-DD') AS d", [at]))[0].d
+assert.equal(await businessDate('2026-12-10 23:59:59+00'), '2026-12-10')
+assert.equal(await businessDate('2026-12-11 00:00:00+00'), '2026-12-11')
+assert.equal(await businessDate('2026-12-11 08:00:00+14'), '2026-12-10') // morning in Kiritimati is still yesterday in Accra
+assert.equal(await businessDate('2026-12-10 20:00:00-05'), '2026-12-11') // evening in New York is already tomorrow in Accra
+assert.equal(await businessDate('2026-03-29 00:30:00+00'), '2026-03-29') // no daylight saving (Europe changes that night)
+const sessionDate = async () => (await sup("SELECT to_char(current_date,'YYYY-MM-DD') AS d"))[0].d
+let aheadOfAccra = false
+for (const zone of ['UTC', 'Pacific/Kiritimati', 'Pacific/Pago_Pago', 'America/New_York', 'Asia/Tokyo']) {
+  await db.exec("SET TimeZone = '" + zone + "'")
+  assert.equal((await sup("SELECT to_char(finance_business_date(),'YYYY-MM-DD') AS d"))[0].d, today, zone)
+  await fails(change(users.owner, 'expense', { id: await uuid(), eventId: market, category: 'Other', description: 'Tomorrow',
+    amount: 100, date: tomorrow }), '23514', /later than today/)
+  // A session whose own date is already tomorrow never widens the rule.
+  const local = await sessionDate()
+  if (local > today) {
+    aheadOfAccra = true
+    await fails(change(users.owner, 'expense', { id: await uuid(), eventId: market, category: 'Other', description: 'Session date',
+      amount: 100, date: local }), '23514', /later than today/)
+  }
+}
+assert.ok(aheadOfAccra || (await sup("SELECT extract(hour FROM now() AT TIME ZONE 'UTC') < 10 AS early"))[0].early,
+  'from 10:00 UTC, the UTC+14 session date is already tomorrow in Accra')
+await db.exec("SET TimeZone = 'Pacific/Kiritimati'")
+const accraToday = await uuid()
+await change(users.owner, 'expense', { id: accraToday, eventId: market, category: 'Other', description: 'Paid today in Accra',
+  amount: 100, date: today })
+await db.exec('RESET TimeZone')
+await fails(change(users.owner, 'revenue', { id: await uuid(), eventId: market, source: 'Other income', description: 'Tomorrow',
+  amount: 100, status: 'Received', date: tomorrow }), '23514', /later than today/)
+// Expected revenue may be expected in the future; only payments and receipts are bounded.
+await change(users.owner, 'revenue', { id: await uuid(), eventId: market, source: 'Other income', description: 'Pledge',
+  amount: 100, status: 'Expected', date: tomorrow })
+await fails(change(users.owner, 'correct-expense', { id: accraToday, version: 1, description: 'Paid today in Accra', category: 'Other',
+  amount: 100, date: tomorrow, reason: 'Date' }), '23514', /later than today/)
+console.log('PASS business date: Ghana calendar date whatever the session time zone; tomorrow and invalid dates are refused')
+
+// ---- idempotent creation --------------------------------------------------------------
+const popup = await department(org, users.owner, 'Pop-up')
+const created = async (id) => (await sup("SELECT count(*)::int AS n FROM finance_activity WHERE entity_id=$1 AND action IN ('created','submitted')", [id]))[0].n
+const hall = { eventId: market, departmentId: popup, category: 'Venue', description: 'Hall deposit', amount: 120_000, date: today }
+const hallId = await uuid()
+assert.equal(await change(users.admin, 'expense', { id: hallId, ...hall }), hallId)
+// The response was lost and the client resends the same creation: the original comes back, nothing is added.
+assert.equal(await change(users.admin, 'expense', { id: hallId, ...hall, description: ' Hall deposit ' }), hallId)
+assert.equal((await sup('SELECT count(*)::int AS n FROM finance_expenses WHERE id=$1', [hallId]))[0].n, 1)
+assert.equal(await created(hallId), 1)
+// Different details, another person, or another kind of record never reuse the identifier.
+await fails(change(users.admin, 'expense', { id: hallId, ...hall, amount: 120_001 }), '55000', /different details/)
+await fails(change(users.admin, 'expense', { id: hallId, ...hall, date: '2026-01-01' }), '55000', /different details/)
+await fails(change(users.owner, 'expense', { id: hallId, ...hall }), '55000', /different details/)
+await fails(change(users.admin, 'revenue', { id: hallId, eventId: market, source: 'Other income', description: 'Hall deposit',
+  amount: 120_000, status: 'Expected', date: today }), '55000', /different details/)
+await fails(change(users.admin, 'request', { id: hallId, eventId: market, category: 'Venue', description: 'Hall deposit',
+  amount: 120_000 }), '55000', /different details/)
+// A late retry still matches after a correction and after the department was archived, and changes nothing.
+await change(users.admin, 'correct-expense', { id: hallId, version: 1, ...hall, amount: 110_000, reason: 'Discount' })
+await as(users.owner, 'SELECT change_organization_department($1,$2,$3,$4)', [org, popup, 'archive', '{}'])
+assert.equal(await change(users.admin, 'expense', { id: hallId, ...hall }), hallId)
+const [hallRow] = await sup('SELECT amount, version FROM finance_expenses WHERE id=$1', [hallId])
+assert.deepEqual([Number(hallRow.amount), hallRow.version], [110_000, 2])
+assert.equal(await created(hallId), 1)
+const posters = { id: await uuid(), eventId: market, category: 'Marketing', description: 'Posters', amount: 15_000 }
+await change(users.owner, 'request', posters)
+assert.equal(await change(users.owner, 'request', posters), posters.id)
+await fails(change(users.owner, 'request', { ...posters, amount: 15_001 }), '55000', /different details/)
+assert.equal(await created(posters.id), 1)
+const gate = { id: await uuid(), eventId: market, source: 'Ticket sales', description: 'Gate takings', amount: 33_000, status: 'Received', date: today }
+await change(users.admin, 'revenue', gate)
+assert.equal(await change(users.admin, 'revenue', gate), gate.id)
+await fails(change(users.admin, 'revenue', { ...gate, status: 'Expected' }), '55000', /different details/)
+assert.equal(await created(gate.id), 1)
+assert.equal((await sup('SELECT count(*)::int AS n FROM finance_revenue WHERE id=$1', [gate.id]))[0].n, 1)
+console.log('PASS creation is idempotent per id: a resent creation returns the original; any other reuse is refused')
 
 // ---- expense requests, decisions and settlement ------------------------------------
 const request = (actor, payload) => change(actor, 'request', { category: 'Production', description: 'Stage sound',
@@ -187,7 +266,7 @@ await fails(change(users.admin, 'reject', { id: sound, comment: 'Second opinion'
 await change(users.admin, 'approve', { id: ownerRequest, comment: 'Within the hospitality line.' })
 await change(users.admin, 'reject', { id: rejected, comment: 'Use the venue lighting.' })
 await fails(change(users.owner, 'settle', { id: rejected, date: today }), '55000', /rejected/)
-await fails(change(users.owner, 'settle', { id: sound, date: future }), '23514', /future/)
+await fails(change(users.owner, 'settle', { id: sound, date: future }), '23514', /later than today/)
 const soundPayment = await change(users.admin, 'settle', { id: sound, date: today })
 await fails(change(users.owner, 'settle', { id: sound, date: today }), '55000', /already settled/)
 const [settled] = await as(users.manager, 'SELECT * FROM finance_expense_requests WHERE id=$1', [sound])
@@ -257,7 +336,7 @@ await fails(change(users.manager, 'revenue', { id: sponsor, eventId: summit, sou
 await fails(change(users.owner, 'revenue', { id: sponsor, eventId: summit, source: 'Grant', description: 'Headline',
   amount: 6_000_000, status: 'Expected', date: future }), '23514', /revenue source/)
 await fails(change(users.owner, 'revenue', { id: sponsor, eventId: summit, source: 'Sponsorship', description: 'Headline',
-  amount: 6_000_000, status: 'Received', date: future }), '23514', /future/)
+  amount: 6_000_000, status: 'Received', date: future }), '23514', /later than today/)
 await change(users.owner, 'revenue', { id: sponsor, eventId: summit, source: 'Sponsorship', description: 'Headline',
   amount: 6_000_000, status: 'Expected', date: future })
 const tickets = await uuid()
@@ -265,7 +344,7 @@ await change(users.admin, 'revenue', { id: tickets, eventId: summit, source: 'Ti
   amount: 2_450_000, status: 'Received', date: today })
 summitTotals = await totals(summit)
 assert.deepEqual([summitTotals.expected, summitTotals.received].map(Number), [6_000_000, 2_450_000])
-await fails(change(users.owner, 'receive-revenue', { id: sponsor, version: 1, date: future }), '23514', /future/)
+await fails(change(users.owner, 'receive-revenue', { id: sponsor, version: 1, date: future }), '23514', /later than today/)
 await change(users.owner, 'receive-revenue', { id: sponsor, version: 1, date: today })
 await fails(change(users.admin, 'receive-revenue', { id: sponsor, version: 2, date: today }), '55000', /already been received/)
 await fails(change(users.admin, 'correct-revenue', { id: sponsor, version: 2, source: 'Sponsorship', description: 'Headline',
@@ -279,6 +358,36 @@ assert.deepEqual([summitTotals.expected, summitTotals.received].map(Number), [0,
 const [received] = await as(users.owner, 'SELECT * FROM finance_revenue WHERE id=$1', [sponsor])
 assert.deepEqual([received.status, received.received_by, received.recorded_by], ['Received', users.owner, users.owner])
 console.log('PASS revenue: expected, receipt once, reasons for corrections of received revenue and voids')
+
+// ---- one consistent read, decided by RLS ------------------------------------------------
+const snapshot = async (actor, orgId = org) => (await as(actor, 'SELECT get_finance_snapshot($1) AS s', [orgId]))[0].s
+let ownerView = await snapshot(users.owner)
+for (const [key, table] of [['budgets', 'event_budgets'], ['allocations', 'event_budget_allocations'], ['expenses', 'finance_expenses'],
+  ['requests', 'finance_expense_requests'], ['revenue', 'finance_revenue'], ['activity', 'finance_activity']]) {
+  assert.equal(ownerView[key].length, await count(users.owner, table), key)
+}
+const voidedPayment = ownerView.expenses.find((row) => row.id === soundPayment)
+assert.deepEqual([voidedPayment.amount, voidedPayment.source, voidedPayment.request_id, voidedPayment.void_reason],
+  [1_850_000, 'request', sound, 'Recorded against the wrong invoice'])
+assert.deepEqual(ownerView.budgets.find((row) => row.event_id === summit).total_amount, 12_000_000)
+const managerView = await snapshot(users.manager)
+assert.deepEqual([managerView.budgets, managerView.allocations, managerView.expenses, managerView.revenue].map((rows) => rows.length), [0, 0, 0, 0])
+assert.deepEqual(managerView.requests.map((row) => row.id).sort(), [sound, rejected].sort())
+assert.ok(managerView.activity.length > 0 && managerView.activity.every((row) => row.entity === 'request' && [sound, rejected].includes(row.entity_id)))
+assert.equal(managerView.activity.length, await count(users.manager, 'finance_activity'))
+const leadView = await snapshot(users.lead)
+assert.deepEqual([leadView.requests.length, leadView.activity.length, leadView.expenses.length], [0, 0, 0])
+await fails(snapshot(users.other), '42501')
+const otherView = await snapshot(users.other, otherOrg)
+assert.ok(['budgets', 'allocations', 'expenses', 'requests', 'revenue', 'activity'].every((key) => otherView[key].length === 0))
+// Owners and administrators get the latest 200 history entries; a requester gets all of their requests' history.
+await sup(`INSERT INTO finance_activity(organization_id,event_id,entity,entity_id,action,actor_id,created_at)
+  SELECT $1,$2,'budget',$2,'updated',$3,now() + make_interval(secs => g) FROM generate_series(1,205) g`, [org, market, users.owner])
+ownerView = await snapshot(users.owner)
+assert.equal(ownerView.activity.length, 200)
+assert.ok(ownerView.activity.every((row, index, rows) => index === 0 || rows[index - 1].created_at >= row.created_at))
+assert.equal((await snapshot(users.manager)).activity.length, managerView.activity.length)
+console.log('PASS the snapshot returns exactly what RLS allows: everything for owners and admins, own requests for others, nothing across organizations')
 
 // ---- no direct writes, no deletion, no silent modification ----------------------------
 for (const sql of [
@@ -362,8 +471,11 @@ assert.ok(grants.every((row) => !row.anon_read && !row.client_write), JSON.strin
 const functions = await sup(`SELECT p.proname, p.prosecdef, has_function_privilege('authenticated', p.oid, 'EXECUTE') AS authed,
     has_function_privilege('anon', p.oid, 'EXECUTE') AS anon
   FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-  WHERE n.nspname='public' AND (p.proname LIKE '%finance%' OR p.proname = 'check_event_budget_allocations')`)
+  WHERE n.nspname='public' AND (p.proname LIKE '%finance%' OR p.proname = 'check_event_budget_allocations')
+  ORDER BY p.proname`)
 assert.deepEqual(functions.filter((row) => row.authed || row.anon).map((row) => [row.proname, row.prosecdef, row.anon]),
-  [['change_event_finance', true, false]])
-console.log('PASS grants: SELECT only through RLS, one SECURITY DEFINER write function, no anonymous access')
+  [['change_event_finance', true, false], ['get_finance_snapshot', false, false]])
+const [reader] = await sup("SELECT provolatile FROM pg_proc WHERE proname='get_finance_snapshot'")
+assert.equal(reader.provolatile, 's', 'the snapshot read is STABLE, so all of it uses the calling statement\'s snapshot')
+console.log('PASS grants: SELECT only through RLS, one SECURITY DEFINER write function, an invoker snapshot read, no anonymous access')
 await db.close()

@@ -3,7 +3,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  allocationLines, categoryLines, departmentLines, financeForEvent, financeTotals, isValidAmount, money, parseAmount, percent,
+  allocationLines, categoryLines, departmentLines, financeBusinessDate, financeForEvent, financeTotals, isValidAmount, money, parseAmount,
+  percent,
 } from '../src/lib/financeMetrics.ts'
 
 const expense = (amount, extra = {}) => ({ eventId: 'summit', departmentId: 'venue', category: 'Venue', amount, voided: false, ...extra })
@@ -39,6 +40,8 @@ test('totals follow the documented formulas', () => {
     net: -100_000,
     pendingRequests: 1,
     overBudget: false,
+    overBudgetEvents: 0,
+    overBudgetBy: 0,
     unbudgeted: false,
   })
 })
@@ -63,7 +66,21 @@ test('overspending is flagged, not hidden', () => {
   const totals = financeTotals({ ...records, expenses: [expense(1_100_000)] })
   assert.equal(totals.available, -250_000) // 1,000,000 - 1,100,000 - 150,000 committed
   assert.equal(totals.overBudget, true)
+  assert.deepEqual([totals.overBudgetEvents, totals.overBudgetBy], [1, 250_000])
   assert.equal(totals.utilization, 125)
+})
+
+test('organization totals flag an event over its own budget even when another event has budget to spare', () => {
+  const totals = financeTotals({
+    budgets: [{ eventId: 'summit', total: 1_000_000, allocations: [] }, { eventId: 'market', total: 100_000, allocations: [] }],
+    expenses: [expense(100_000, { eventId: 'summit' }), expense(130_000, { eventId: 'market' })],
+    requests: [request(20_000, 'Approved', { eventId: 'market' })],
+    revenue: [],
+  })
+  assert.equal(totals.available, 850_000) // combined, there is money left...
+  assert.equal(totals.overBudget, true) // ...but the market spent and committed 150,000 against 100,000
+  assert.deepEqual([totals.overBudgetEvents, totals.overBudgetBy], [1, 50_000])
+  assert.equal(totals.unbudgeted, false)
 })
 
 test('spending on an event without a budget is unbudgeted, and utilization is not a number', () => {
@@ -79,11 +96,34 @@ test('allocation lines report variance, overspending and unbudgeted spending', (
   const lines = allocationLines({ ...records, expenses: [...records.expenses, expense(200_000, { departmentId: 'marketing', category: 'Marketing' })] })
   const find = (departmentId, category) => lines.find((row) => row.departmentId === departmentId && row.category === category)
   assert.deepEqual(find('venue', 'Venue'), { departmentId: 'venue', category: 'Venue', allocated: 600_000, actual: 450_000,
-    committed: 120_000, variance: 30_000, overspent: false, unbudgeted: false })
+    committed: 120_000, variance: 30_000, overspent: false, unbudgeted: false, unbudgetedAmount: 0 })
   assert.deepEqual(find('marketing', 'Marketing'), { departmentId: 'marketing', category: 'Marketing', allocated: 200_000,
-    actual: 200_000, committed: 30_000, variance: -30_000, overspent: true, unbudgeted: false })
+    actual: 200_000, committed: 30_000, variance: -30_000, overspent: true, unbudgeted: false, unbudgetedAmount: 0 })
   assert.deepEqual(find(null, 'Travel'), { departmentId: null, category: 'Travel', allocated: 0, actual: 50_000,
-    committed: 0, variance: -50_000, overspent: false, unbudgeted: true })
+    committed: 0, variance: -50_000, overspent: false, unbudgeted: true, unbudgetedAmount: 50_000 })
+})
+
+test('an allocation in one event never covers spending in another event', () => {
+  // The summit allocates 600,000 to Venue/Venue and spends nothing; the market has no allocation but spends 80,000.
+  const crossEvent = {
+    budgets: [{ eventId: 'summit', total: 1_000_000, allocations: [{ departmentId: 'venue', category: 'Venue', amount: 600_000 }] },
+      { eventId: 'market', total: 50_000, allocations: [{ departmentId: 'venue', category: 'Venue', amount: 50_000 }] },
+      { eventId: 'expo', total: 500_000, allocations: [] }],
+    expenses: [expense(80_000, { eventId: 'expo' }), expense(70_000, { eventId: 'market' })],
+    requests: [request(5_000, 'Approved', { eventId: 'expo' })],
+    revenue: [],
+  }
+  const [venue] = allocationLines(crossEvent)
+  // Combined, 650,000 allocated against 155,000 spent looks comfortable; per event it is neither.
+  assert.deepEqual(venue, { departmentId: 'venue', category: 'Venue', allocated: 650_000, actual: 150_000, committed: 5_000,
+    variance: 495_000, overspent: true, unbudgeted: true, unbudgetedAmount: 85_000 })
+  const [department] = departmentLines(crossEvent)
+  assert.deepEqual([department.unbudgeted, department.overspent, department.unbudgetedAmount], [true, true, 85_000])
+  const [category] = categoryLines(crossEvent)
+  assert.deepEqual([category.unbudgeted, category.overspent], [true, true])
+  // Within one event the same records are judged as before.
+  const [summitOnly] = allocationLines(financeForEvent(crossEvent, 'summit'))
+  assert.deepEqual([summitOnly.unbudgeted, summitOnly.overspent, summitOnly.variance], [false, false, 600_000])
 })
 
 test('department and category lines aggregate the same records', () => {
@@ -105,6 +145,16 @@ test('event scope filters every record type', () => {
   const market = financeTotals(financeForEvent(both, 'market'))
   assert.deepEqual([market.budget, market.actual, market.received], [0, 7, 9])
   assert.equal(financeForEvent(both, ''), both)
+})
+
+test('the business date is the calendar date in Ghana whatever the local time zone', () => {
+  assert.equal(financeBusinessDate(new Date('2026-12-10T23:59:59Z')), '2026-12-10')
+  assert.equal(financeBusinessDate(new Date('2026-12-11T00:00:00Z')), '2026-12-11')
+  assert.equal(financeBusinessDate(new Date('2026-12-11T08:00:00+14:00')), '2026-12-10') // morning in Kiritimati
+  assert.equal(financeBusinessDate(new Date('2026-12-10T20:00:00-05:00')), '2026-12-11') // evening in New York
+  assert.equal(financeBusinessDate(new Date('2026-03-29T00:30:00Z')), '2026-03-29') // no daylight saving
+  assert.equal(financeBusinessDate(new Date('2028-02-29T12:00:00Z')), '2028-02-29')
+  assert.match(financeBusinessDate(), /^\d{4}-\d{2}-\d{2}$/)
 })
 
 test('amounts parse to whole pesewas within the safe limit', () => {

@@ -101,6 +101,41 @@ async function race({ firstActor, firstSql = financeSql, firstParams, secondActo
   assert.equal(error?.code, code, error?.message)
 }
 
+// Starts a snapshot read whose statement (and so its MVCC snapshot) begins before
+// `write` commits, but whose function body runs only after it has committed: the
+// gate is an advisory lock the reader must wait for after its statement started.
+async function pinnedSnapshot(f, write) {
+  const key = randomInt(1, 2 ** 31 - 1)
+  await admin.query('SELECT pg_advisory_lock($1)', [key])
+  await begin(b, f.reviewer)
+  const read = b.query('SELECT get_finance_snapshot($1) AS s FROM (SELECT pg_advisory_xact_lock_shared($2)) gate', [f.org, key])
+  await waitForBlock(b, admin)
+  await write()
+  await admin.query('SELECT pg_advisory_unlock($1)', [key])
+  const { rows: [{ s }] } = await read
+  await b.query('COMMIT')
+  return s
+}
+
+async function snapshotNow(f) {
+  await begin(b, f.reviewer)
+  const { rows: [{ s }] } = await b.query('SELECT get_finance_snapshot($1) AS s', [f.org])
+  await b.query('COMMIT')
+  return s
+}
+
+// The request's money is counted exactly once: as a commitment (Approved, no live
+// settlement) or as an actual expense (Settled, one live settlement).
+function countedOnce(s, f, amount = 1_850_000) {
+  const request = s.requests.find((row) => row.id === f.request)
+  const live = s.expenses.filter((row) => row.request_id === f.request && !row.voided_at)
+  const committed = request.status === 'Approved' ? request.amount : 0
+  const actual = live.reduce((sum, row) => sum + row.amount, 0)
+  assert.equal(committed + actual, amount, JSON.stringify({ status: request.status, live: live.length }))
+  assert.equal(request.status === 'Settled', live.length === 1)
+  return request.status
+}
+
 async function requestState(f, status, settlements) {
   const { rows: [row] } = await admin.query('SELECT status FROM finance_expense_requests WHERE id=$1', [f.request])
   assert.equal(row.status, status)
@@ -208,6 +243,81 @@ try {
   ;({ rows: [saved] } = await admin.query('SELECT total_amount, version FROM event_budgets WHERE event_id=$1', [f.event]))
   assert.deepEqual([Number(saved.total_amount), saved.version], [30_000, 2])
   console.log('PASS concurrent budget creation and edits never lose an update')
+
+  // ---- consistent reads while money moves ----------------------------------------------
+  f = await fixture({ approved: true })
+  // Control: separate statements (as separate client reads were) straddle a settlement and count it twice.
+  await begin(b, f.reviewer)
+  const { rows: [before] } = await b.query('SELECT status, amount FROM finance_expense_requests WHERE id=$1', [f.request])
+  await as(a, f.owner, financeSql, finance(f, 'settle', { id: f.request, date: today }))
+  const { rows: after } = await b.query('SELECT amount FROM finance_expenses WHERE request_id=$1 AND voided_at IS NULL', [f.request])
+  await b.query('COMMIT')
+  assert.equal(before.status, 'Approved')
+  assert.equal((before.status === 'Approved' ? Number(before.amount) : 0) + after.reduce((sum, row) => sum + Number(row.amount), 0), 3_700_000)
+  const { rows: [{ id: firstPayment }] } = await admin.query('SELECT id FROM finance_expenses WHERE request_id=$1', [f.request])
+  await as(a, f.owner, financeSql, finance(f, 'void-expense', { id: firstPayment, version: 1, reason: 'Reset for the read test' }))
+  // The snapshot read started before the settlement committed and finished after it: it sees the state before, whole.
+  let s = await pinnedSnapshot(f, () => as(a, f.owner, financeSql, finance(f, 'settle', { id: f.request, date: today })))
+  assert.equal(countedOnce(s, f), 'Approved')
+  assert.equal(countedOnce(await snapshotNow(f), f), 'Settled')
+  console.log('PASS a report read during a settlement counts the request once (before), never twice')
+
+  const { rows: [{ id: livePayment }] } = await admin.query('SELECT id FROM finance_expenses WHERE request_id=$1 AND voided_at IS NULL', [f.request])
+  s = await pinnedSnapshot(f, () => as(a, f.owner, financeSql, finance(f, 'void-expense', { id: livePayment, version: 1, reason: 'Wrong invoice' })))
+  assert.equal(countedOnce(s, f), 'Settled')
+  assert.equal(countedOnce(await snapshotNow(f), f), 'Approved')
+  console.log('PASS a report read during a void counts the request once (before), never zero times')
+
+  // Many reads interleaved with settle/void cycles on another connection: every snapshot is whole.
+  let writing = true
+  const writer = (async () => {
+    try {
+      for (let cycle = 0; cycle < 20; cycle++) {
+        await as(a, f.owner, financeSql, finance(f, 'settle', { id: f.request, date: today }))
+        const { rows: [{ id }] } = await admin.query('SELECT id FROM finance_expenses WHERE request_id=$1 AND voided_at IS NULL', [f.request])
+        await as(a, f.owner, financeSql, finance(f, 'void-expense', { id, version: 1, reason: 'Cycle ' + cycle }))
+      }
+    } finally {
+      writing = false
+    }
+  })()
+  const seen = new Set()
+  let reads = 0
+  while (writing) {
+    seen.add(countedOnce(await snapshotNow(f), f))
+    reads++
+  }
+  await writer
+  assert.ok(reads > 0)
+  console.log('PASS', reads, 'snapshot reads during 20 settle/void cycles each counted the request exactly once (saw', [...seen].sort().join(' and ') + ')')
+
+  // ---- idempotent creation under concurrency ---------------------------------------------
+  f = await fixture({ pending: false })
+  const cables = randomUUID()
+  const create = (details = {}) => finance(f, 'expense', { id: cables, eventId: f.event, departmentId: f.department,
+    category: 'Production', description: 'Cables', amount: 42_000, date: today, ...details })
+  await begin(a, f.owner)
+  await a.query(financeSql, create())
+  await begin(b, f.owner)
+  const resent = b.query(financeSql, create())
+  await waitForBlock(b, a)
+  await a.query('COMMIT')
+  const { rows: [{ change_event_finance: returned }] } = await resent
+  await b.query('COMMIT')
+  assert.equal(returned, cables)
+  assert.equal((await admin.query('SELECT count(*)::int AS n FROM finance_expenses WHERE id=$1', [cables])).rows[0].n, 1)
+  assert.equal((await admin.query("SELECT count(*)::int AS n FROM finance_activity WHERE entity_id=$1 AND action='created'", [cables])).rows[0].n, 1)
+  console.log('PASS a retry sent while the original creation is still in flight waits for it and returns the same record')
+
+  // After the commit, the response is lost and the client resends: still one record.
+  await as(b, f.owner, financeSql, create())
+  assert.equal((await admin.query('SELECT count(*)::int AS n FROM finance_expenses WHERE id=$1', [cables])).rows[0].n, 1)
+  for (const [secondActor, details] of [[f.reviewer, {}], [f.owner, { amount: 42_001 }]]) {
+    const id = randomUUID()
+    await race({ firstActor: f.owner, firstParams: create({ id }), secondActor, secondParams: create({ id, ...details }), code: '55000' })
+    assert.equal((await admin.query('SELECT count(*)::int AS n FROM finance_expenses WHERE id=$1', [id])).rows[0].n, 1)
+  }
+  console.log('PASS a concurrent reuse of the id by someone else, or with different details, is refused')
 } finally {
   await Promise.allSettled(clients.map((client) => client.end()))
   if (started) await server.stop()

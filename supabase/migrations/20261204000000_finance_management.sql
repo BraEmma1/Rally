@@ -7,10 +7,19 @@
 -- remain the source records; every relationship is organization-scoped by a
 -- composite foreign key.
 --
--- Clients read through RLS and write only through change_event_finance(), which
--- follows the B03/B04 lock order (departments, event, actor account, actor
--- membership, department-event link, event team, then the finance record) and
--- evaluates authority from the locked rows.
+-- Clients read through RLS, in one consistent snapshot from get_finance_snapshot()
+-- (SECURITY INVOKER, so the same policies decide every row), and write only
+-- through change_event_finance(), which follows the B03/B04 lock order
+-- (departments, event, actor account, actor membership, department-event link,
+-- event team, then the finance record) and evaluates authority from the locked rows.
+--
+-- Creation is idempotent: the client names each new expense, request or revenue
+-- record, and the same person resending the same creation (for example after a
+-- lost response) gets the original record back instead of a duplicate.
+--
+-- Business date: payment and receipt dates are calendar dates in Ghana
+-- (Africa/Accra, UTC+0 without daylight saving) and may not be later than
+-- today there, whatever the server or session time zone.
 --
 -- Commitment model (and the B07 extension point): an outstanding commitment is
 -- an expense request in status 'Approved'. Settlement inserts the actual
@@ -394,6 +403,15 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.finance_payload_amount(jsonb) FROM PUBLIC, anon, authenticated;
 
+-- The financial business date: the calendar date in Ghana (Africa/Accra), the
+-- jurisdiction of the GHS amounts this module records. It ignores the server and
+-- session TimeZone settings, so a session in UTC+14 cannot record tomorrow.
+CREATE FUNCTION public.finance_business_date(p_at timestamptz DEFAULT statement_timestamp()) RETURNS date
+LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
+  SELECT (p_at AT TIME ZONE 'Africa/Accra')::date
+$$;
+REVOKE ALL ON FUNCTION public.finance_business_date(timestamptz) FROM PUBLIC, anon, authenticated;
+
 -- A calendar date between 2000 and 2100; when p_not_after is given, no later than it.
 CREATE FUNCTION public.finance_payload_date(p_value jsonb, p_not_after date DEFAULT NULL) RETURNS date
 LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
@@ -414,7 +432,7 @@ BEGIN
     RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Enter a valid date.';
   END IF;
   IF p_not_after IS NOT NULL AND v_date > p_not_after THEN
-    RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'A payment or receipt date cannot be in the future.';
+    RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'A payment or receipt date cannot be later than today in Ghana (GMT).';
   END IF;
   RETURN v_date;
 END;
@@ -440,10 +458,25 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.finance_payload_text(jsonb, integer, text, boolean) FROM PUBLIC, anon, authenticated;
 
+-- True when p_actor already created this record in this organization with these
+-- details. The creation entry in the history is compared, not the current row,
+-- so a retry still matches after the record was later corrected or decided.
+CREATE FUNCTION public.finance_creation_replayed(p_organization_id uuid, p_entity text, p_id uuid, p_actor uuid, p_details jsonb)
+RETURNS boolean
+LANGUAGE sql STABLE SET search_path = public, pg_temp AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.finance_activity
+    WHERE organization_id = p_organization_id AND entity = p_entity AND entity_id = p_id
+      AND action IN ('created', 'submitted') AND actor_id = p_actor AND after @> p_details
+  )
+$$;
+REVOKE ALL ON FUNCTION public.finance_creation_replayed(uuid, text, uuid, uuid, jsonb) FROM PUBLIC, anon, authenticated;
+
 -- ---- the reviewed write API ----------------------------------------------------
 
 -- Actions (payload keys in camelCase):
 --   budget           eventId, total, allocations[{departmentId, category, amount}], version (0 to create), reason?
+--   (expense, request and revenue are idempotent per id: resending the same creation returns the same id)
 --   expense          id, eventId, departmentId?, category, description, amount, date
 --   correct-expense  id, version, description, date, reason; for direct expenses also departmentId?, category, amount
 --   void-expense     id, version, reason (voiding a settlement reopens its approved request)
@@ -462,7 +495,8 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE
   v_actor uuid := auth.uid();
   v_payload jsonb := coalesce(p_payload, '{}'::jsonb);
-  v_today date := current_date + 1;
+  v_today date := public.finance_business_date();
+  v_entity text;
   v_id uuid;
   v_new_id uuid;
   v_event uuid;
@@ -688,14 +722,8 @@ BEGIN
     RETURN v_event;
 
   WHEN 'expense', 'request', 'revenue' THEN
-    IF EXISTS (SELECT 1 FROM public.finance_expenses WHERE id = v_id)
-      OR EXISTS (SELECT 1 FROM public.finance_expense_requests WHERE id = v_id)
-      OR EXISTS (SELECT 1 FROM public.finance_revenue WHERE id = v_id) THEN
-      RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'This record was already saved. Refresh to see it.';
-    END IF;
-    IF v_department IS NOT NULL AND NOT v_department = ANY(v_active_departments) THEN
-      RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Choose an active department in this organization.';
-    END IF;
+    -- Parse the intended record first: a retry is recognised by these details.
+    v_entity := CASE p_action WHEN 'expense' THEN 'expense' WHEN 'request' THEN 'request' ELSE 'revenue' END;
     v_text := public.finance_payload_text(v_payload->'description', 200, 'Enter a description of up to 200 characters.');
     v_amount := public.finance_payload_amount(v_payload->'amount');
     IF p_action = 'revenue' THEN
@@ -707,40 +735,73 @@ BEGIN
       IF v_status NOT IN ('Expected', 'Received') THEN
         RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Choose whether the revenue is expected or received.';
       END IF;
-      v_date := public.finance_payload_date(v_payload->'date', CASE WHEN v_status = 'Received' THEN v_today END);
-      INSERT INTO public.finance_revenue(id, organization_id, event_id, department_id, source, description, amount,
-        status, expected_on, received_on, received_by, received_at, recorded_by, updated_by)
-      VALUES (v_id, p_organization_id, v_event, v_department, v_source, v_text, v_amount, v_status, v_date,
-        CASE WHEN v_status = 'Received' THEN v_date END, CASE WHEN v_status = 'Received' THEN v_actor END,
-        CASE WHEN v_status = 'Received' THEN clock_timestamp() END, v_actor, v_actor)
-      RETURNING to_jsonb(finance_revenue.*) INTO v_after;
-      INSERT INTO public.finance_activity(organization_id, event_id, entity, entity_id, action, actor_id, after)
-      VALUES (p_organization_id, v_event, 'revenue', v_id, 'created', v_actor, v_after);
-      RETURN v_id;
-    END IF;
-    v_category := v_payload->>'category';
-    IF v_category IS NULL OR v_category NOT IN ('Venue', 'Production', 'Marketing', 'Travel', 'Hospitality', 'Other') THEN
-      RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Choose an expense category.';
-    END IF;
-    IF p_action = 'request' THEN
-      IF NOT v_admin AND v_department IS NOT NULL AND NOT v_department_event THEN
-        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Choose a department assigned to this event.';
+      v_date := public.finance_payload_date(v_payload->'date');
+      v_after := jsonb_build_object('event_id', v_event, 'department_id', v_department, 'source', v_source,
+        'description', v_text, 'amount', v_amount, 'status', v_status, 'expected_on', v_date,
+        'received_on', CASE WHEN v_status = 'Received' THEN v_date END, 'recorded_by', v_actor);
+    ELSE
+      v_category := v_payload->>'category';
+      IF v_category IS NULL OR v_category NOT IN ('Venue', 'Production', 'Marketing', 'Travel', 'Hospitality', 'Other') THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Choose an expense category.';
       END IF;
-      INSERT INTO public.finance_expense_requests(id, organization_id, event_id, department_id, category, description,
-        amount, requested_by, requested_at)
-      VALUES (v_id, p_organization_id, v_event, v_department, v_category, v_text, v_amount, v_actor, clock_timestamp())
-      RETURNING to_jsonb(finance_expense_requests.*) INTO v_after;
-      INSERT INTO public.finance_activity(organization_id, event_id, entity, entity_id, action, actor_id, after)
-      VALUES (p_organization_id, v_event, 'request', v_id, 'submitted', v_actor, v_after);
-      RETURN v_id;
+      v_after := jsonb_build_object('event_id', v_event, 'department_id', v_department, 'category', v_category,
+        'description', v_text, 'amount', v_amount);
+      IF p_action = 'request' THEN
+        v_after := v_after || jsonb_build_object('requested_by', v_actor);
+      ELSE
+        v_date := public.finance_payload_date(v_payload->'date');
+        v_after := v_after || jsonb_build_object('paid_on', v_date, 'source', 'direct', 'recorded_by', v_actor);
+      END IF;
     END IF;
-    v_date := public.finance_payload_date(v_payload->'date', v_today);
-    INSERT INTO public.finance_expenses(id, organization_id, event_id, department_id, category, description, amount,
-      paid_on, source, recorded_by, updated_by)
-    VALUES (v_id, p_organization_id, v_event, v_department, v_category, v_text, v_amount, v_date, 'direct', v_actor, v_actor)
-    RETURNING to_jsonb(finance_expenses.*) INTO v_after;
+    -- A retry of a creation that already committed (for example after a lost
+    -- response) returns the original record, before any check whose answer can
+    -- change over time. Any other reuse of the identifier is refused.
+    IF EXISTS (SELECT 1 FROM public.finance_expenses WHERE id = v_id)
+      OR EXISTS (SELECT 1 FROM public.finance_expense_requests WHERE id = v_id)
+      OR EXISTS (SELECT 1 FROM public.finance_revenue WHERE id = v_id) THEN
+      IF public.finance_creation_replayed(p_organization_id, v_entity, v_id, v_actor, v_after) THEN
+        RETURN v_id;
+      END IF;
+      RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'This record was already saved with different details. Refresh to see it.';
+    END IF;
+    IF v_department IS NOT NULL AND NOT v_department = ANY(v_active_departments) THEN
+      RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Choose an active department in this organization.';
+    END IF;
+    IF p_action = 'request' AND NOT v_admin AND v_department IS NOT NULL AND NOT v_department_event THEN
+      RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Choose a department assigned to this event.';
+    END IF;
+    IF p_action = 'expense' OR (p_action = 'revenue' AND v_status = 'Received') THEN
+      PERFORM public.finance_payload_date(v_payload->'date', v_today);
+    END IF;
+    BEGIN
+      IF p_action = 'revenue' THEN
+        INSERT INTO public.finance_revenue(id, organization_id, event_id, department_id, source, description, amount,
+          status, expected_on, received_on, received_by, received_at, recorded_by, updated_by)
+        VALUES (v_id, p_organization_id, v_event, v_department, v_source, v_text, v_amount, v_status, v_date,
+          CASE WHEN v_status = 'Received' THEN v_date END, CASE WHEN v_status = 'Received' THEN v_actor END,
+          CASE WHEN v_status = 'Received' THEN clock_timestamp() END, v_actor, v_actor)
+        RETURNING to_jsonb(finance_revenue.*) INTO v_item;
+      ELSIF p_action = 'request' THEN
+        INSERT INTO public.finance_expense_requests(id, organization_id, event_id, department_id, category, description,
+          amount, requested_by, requested_at)
+        VALUES (v_id, p_organization_id, v_event, v_department, v_category, v_text, v_amount, v_actor, clock_timestamp())
+        RETURNING to_jsonb(finance_expense_requests.*) INTO v_item;
+      ELSE
+        INSERT INTO public.finance_expenses(id, organization_id, event_id, department_id, category, description, amount,
+          paid_on, source, recorded_by, updated_by)
+        VALUES (v_id, p_organization_id, v_event, v_department, v_category, v_text, v_amount, v_date, 'direct', v_actor, v_actor)
+        RETURNING to_jsonb(finance_expenses.*) INTO v_item;
+      END IF;
+    EXCEPTION WHEN unique_violation THEN
+      -- The same identifier committed while this call waited: a simultaneous retry.
+      IF public.finance_creation_replayed(p_organization_id, v_entity, v_id, v_actor, v_after) THEN
+        RETURN v_id;
+      END IF;
+      RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'This record was already saved with different details. Refresh to see it.';
+    END;
     INSERT INTO public.finance_activity(organization_id, event_id, entity, entity_id, action, actor_id, after)
-    VALUES (p_organization_id, v_event, 'expense', v_id, 'created', v_actor, v_after);
+    VALUES (p_organization_id, v_event, v_entity, v_id, CASE WHEN p_action = 'request' THEN 'submitted' ELSE 'created' END,
+      v_actor, v_item);
     RETURN v_id;
 
   WHEN 'approve', 'reject' THEN
@@ -815,7 +876,7 @@ BEGIN
     IF v_expense.source = 'request' THEN
       IF v_payload ?| ARRAY['amount', 'category', 'departmentId'] THEN
         RAISE EXCEPTION USING ERRCODE = '23514',
-          MESSAGE = 'A settled request keeps its approved amount, department and category. Void it to record a different payment.';
+          MESSAGE = 'A settlement keeps the approved amount, department and category. Only its description and payment date can be corrected.';
       END IF;
       v_amount := v_expense.amount;
       v_category := v_expense.category;
@@ -903,5 +964,58 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.change_event_finance(uuid, text, jsonb) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.change_event_finance(uuid, text, jsonb) TO authenticated;
+
+-- ---- the consistent read ---------------------------------------------------------
+
+-- The caller's financial records in one MVCC snapshot. Separate client reads can
+-- straddle a settlement or a void (an approved request read before it, its
+-- expense read after it) and count the same money twice or not at all. A STABLE
+-- function runs every query on the snapshot of the statement that called it, and
+-- this one reads everything in a single query.
+--
+-- SECURITY INVOKER: the caller's row-level security decides every row, exactly as
+-- for direct table reads. Owners and administrators receive the organization's
+-- records and the latest 200 history entries; anyone else receives only their own
+-- expense requests and those requests' complete history.
+CREATE FUNCTION public.get_finance_snapshot(p_organization_id uuid) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = public, pg_temp AS $$
+BEGIN
+  IF auth.uid() IS NULL OR p_organization_id IS NULL OR NOT public.is_org_member(p_organization_id) THEN
+    RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'Finance access denied.';
+  END IF;
+  RETURN (SELECT jsonb_build_object(
+    'as_of', statement_timestamp(),
+    'budgets', coalesce((SELECT jsonb_agg(jsonb_build_object('event_id', b.event_id, 'total_amount', b.total_amount,
+        'version', b.version, 'updated_by', b.updated_by, 'updated_at', b.updated_at) ORDER BY b.event_id)
+      FROM public.event_budgets b WHERE b.organization_id = p_organization_id), '[]'::jsonb),
+    'allocations', coalesce((SELECT jsonb_agg(jsonb_build_object('event_id', a.event_id, 'department_id', a.department_id,
+        'category', a.category, 'amount', a.amount) ORDER BY a.event_id, a.department_id, a.category)
+      FROM public.event_budget_allocations a WHERE a.organization_id = p_organization_id), '[]'::jsonb),
+    'expenses', coalesce((SELECT jsonb_agg(jsonb_build_object('id', e.id, 'event_id', e.event_id, 'department_id', e.department_id,
+        'category', e.category, 'description', e.description, 'amount', e.amount, 'paid_on', e.paid_on, 'source', e.source,
+        'request_id', e.request_id, 'recorded_by', e.recorded_by, 'version', e.version, 'voided_at', e.voided_at,
+        'voided_by', e.voided_by, 'void_reason', e.void_reason) ORDER BY e.paid_on DESC, e.id)
+      FROM public.finance_expenses e WHERE e.organization_id = p_organization_id), '[]'::jsonb),
+    'requests', coalesce((SELECT jsonb_agg(jsonb_build_object('id', r.id, 'event_id', r.event_id, 'department_id', r.department_id,
+        'category', r.category, 'description', r.description, 'amount', r.amount, 'status', r.status,
+        'requested_by', r.requested_by, 'requested_at', r.requested_at, 'reviewed_by', r.reviewed_by,
+        'reviewed_at', r.reviewed_at, 'review_comment', r.review_comment) ORDER BY r.requested_at DESC, r.id)
+      FROM public.finance_expense_requests r WHERE r.organization_id = p_organization_id), '[]'::jsonb),
+    'revenue', coalesce((SELECT jsonb_agg(jsonb_build_object('id', v.id, 'event_id', v.event_id, 'department_id', v.department_id,
+        'source', v.source, 'description', v.description, 'amount', v.amount, 'status', v.status,
+        'expected_on', v.expected_on, 'received_on', v.received_on, 'received_by', v.received_by,
+        'recorded_by', v.recorded_by, 'version', v.version, 'voided_at', v.voided_at, 'voided_by', v.voided_by,
+        'void_reason', v.void_reason) ORDER BY v.expected_on DESC, v.id)
+      FROM public.finance_revenue v WHERE v.organization_id = p_organization_id), '[]'::jsonb),
+    'activity', coalesce((SELECT jsonb_agg(to_jsonb(h) ORDER BY h.created_at DESC, h.id) FROM (
+        SELECT f.id, f.event_id, f.entity, f.entity_id, f.action, f.actor_id, f.reason, f.created_at, f.before, f.after
+        FROM public.finance_activity f WHERE f.organization_id = p_organization_id
+        ORDER BY f.created_at DESC, f.id
+        LIMIT CASE WHEN public.is_org_admin(p_organization_id) THEN 200 END) h), '[]'::jsonb)
+  ));
+END;
+$$;
+REVOKE ALL ON FUNCTION public.get_finance_snapshot(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_finance_snapshot(uuid) TO authenticated;
 
 COMMIT;

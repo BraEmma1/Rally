@@ -8,7 +8,7 @@ import { FinanceTable } from '@/preview/finance/ui'
 import { Empty, rowStyle, Section } from '@/preview/operationsUI'
 import { ActivityTable } from './FinanceReports'
 import {
-  choices, DepartmentLink, departmentChoices, departmentName, EventLink, eventName, FinanceSheet, FormError, isArchived, localToday,
+  businessToday, choices, DepartmentLink, departmentChoices, departmentName, EventLink, eventName, FinanceSheet, FormError, isArchived,
   ManagerOnly, personName, Picker, RequestStatusBadge, SaveButton, shortDate, VoidedBadge, writableEvents,
   type SectionProps,
 } from './financeUI'
@@ -68,7 +68,9 @@ export function FinanceExpenses({ data, eventId, operate, pending }: SectionProp
     </Section>
     {editing && (editing.voiding && editing.expense
       ? <VoidRecord title="Void expense" record={editing.expense} operate={operate} pending={pending} action="void-expense"
-        note={editing.expense.source === 'request' ? 'Voiding this settlement returns its approved request to outstanding commitments.' : undefined}
+        note={editing.expense.source === 'request'
+          ? 'Voiding this settlement returns its approved request to outstanding commitments. Settling it again records the same approved amount.'
+          : undefined}
         close={() => setEditing(null)} />
       : <CostEditor data={data} eventId={eventId} operate={operate} pending={pending} mode="expense" expense={editing.expense}
         close={() => setEditing(null)} />)}
@@ -126,6 +128,9 @@ function CostEditor({ data, eventId, operate, pending, mode, expense, close }: O
   const events = writableEvents(data)
   const [chosenEvent, setChosenEvent] = useState(expense?.eventId ?? (events.some((event) => event.id === eventId) ? eventId : ''))
   const [error, setError] = useState('')
+  // One id for this intended record, reused by every retry, so a resend after a
+  // lost response is recognised by the database instead of recorded twice.
+  const [recordId] = useState(newRecordId)
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -149,13 +154,13 @@ function CostEditor({ data, eventId, operate, pending, mode, expense, close }: O
     if (!cost.eventId) return setError('Choose an event.')
     if (!cost.category) return setError('Choose an expense category.')
     let result
-    if (request) result = await operate('request', { id: newRecordId(), ...cost })
+    if (request) result = await operate('request', { id: recordId, ...cost })
     else if (expense) {
       const reason = String(form.get('reason') ?? '').trim()
       if (!reason) return setError('Enter the reason for this correction.')
       result = await operate('correct-expense', { id: expense.id, version: expense.version, departmentId: cost.departmentId,
         category: cost.category, description, amount, date: String(form.get('paid-date') ?? ''), reason })
-    } else result = await operate('expense', { id: newRecordId(), ...cost, date: String(form.get('paid-date') ?? '') })
+    } else result = await operate('expense', { id: recordId, ...cost, date: String(form.get('paid-date') ?? '') })
     if ('error' in result) return setError(result.error)
     close()
   }
@@ -168,7 +173,8 @@ function CostEditor({ data, eventId, operate, pending, mode, expense, close }: O
         maxLength={200} defaultValue={expense?.description} data-preview-focus /></div>
       {expense && settlement ? <p className="text-sm text-gray-600">
         Settled request · {money(expense.amount)} · {eventName(data, expense.eventId)} · {departmentName(data, expense.departmentId)} · {expense.category}.
-        The approved amount, department and category stay fixed; void the settlement to record a different payment.
+        A settlement keeps the approved amount, department and category; only its description and payment date can be corrected.
+        If this payment record is wrong, void it: the request returns to outstanding commitments, and settling it again records the same approved amount.
       </p> : <div className="grid gap-3 sm:grid-cols-2">
         {expense ? <p className="text-sm sm:col-span-2"><span className="text-gray-600">Event: </span>{eventName(data, expense.eventId)}</p>
           : <Picker name="event" label="Event" items={events} initial={chosenEvent} onChange={setChosenEvent} />}
@@ -180,7 +186,7 @@ function CostEditor({ data, eventId, operate, pending, mode, expense, close }: O
       </div>}
       {request ? <p className="text-sm text-gray-600">You are requesting as yourself. Another owner or administrator reviews it.</p> :
         <div><Label htmlFor="cost-date">Payment date</Label><Input id="cost-date" name="paid-date" type="date" required
-          max={localToday()} defaultValue={expense?.paidOn ?? localToday()} /></div>}
+          max={businessToday()} defaultValue={expense?.paidOn ?? businessToday()} /></div>}
       {expense && <div><Label htmlFor="cost-reason">Reason for correction</Label>
         <Textarea id="cost-reason" name="reason" rows={2} maxLength={2000} required /></div>}
       {!request && !expense && <p className="text-sm text-gray-600">Spending is recorded even when it exceeds the budget; reports flag it.</p>}
@@ -272,9 +278,10 @@ function RequestDetail({ data, operate, pending, request, close }: Pick<SectionP
         </div>
       </div>}
       {data.canManage && request.status === 'Approved' && !archived && <form className="space-y-2" onSubmit={settle} noValidate>
-        <p className="text-sm text-gray-600">Recording the settlement moves this commitment to actual expenses.</p>
+        <p className="text-sm text-gray-600">Recording the settlement moves this commitment to actual expenses. It records the approved amount
+          of {money(request.amount)}; a settlement cannot be partial or for a different amount.</p>
         <Label htmlFor="request-payment-date">Payment date</Label>
-        <Input id="request-payment-date" name="date" type="date" max={localToday()} defaultValue={localToday()} required />
+        <Input id="request-payment-date" name="date" type="date" max={businessToday()} defaultValue={businessToday()} required />
         <SaveButton pending={pending}>Record settlement</SaveButton>
       </form>}
       <FormError message={error} />

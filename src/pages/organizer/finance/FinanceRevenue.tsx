@@ -9,7 +9,7 @@ import { Empty, Metrics, Section } from '@/preview/operationsUI'
 import { VoidRecord } from './FinanceExpenses'
 import { metricRecords } from './FinanceReports'
 import {
-  choices, DepartmentLink, departmentChoices, EventLink, eventName, FinanceSheet, FormError, isArchived, localToday, ManagerOnly,
+  businessToday, choices, DepartmentLink, departmentChoices, EventLink, eventName, FinanceSheet, FormError, isArchived, ManagerOnly,
   personName, Picker, SaveButton, VoidedBadge, writableEvents, type SectionProps,
 } from './financeUI'
 
@@ -81,6 +81,8 @@ function RevenueEditor({ data, eventId, operate, pending, row, receiving, close 
   const [status, setStatus] = useState<LiveRevenue['status']>(receiving ? 'Received' : row?.status ?? 'Expected')
   const [chosenEvent, setChosenEvent] = useState(row?.eventId ?? (events.some((event) => event.id === eventId) ? eventId : ''))
   const correcting = row?.status === 'Received'
+  // One id for this intended record, reused by every retry (see CostEditor).
+  const [recordId] = useState(newRecordId)
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -105,7 +107,7 @@ function RevenueEditor({ data, eventId, operate, pending, row, receiving, close 
       result = await operate('correct-revenue', { id: row.id, version: row.version, ...fields, reason })
     } else {
       if (!chosenEvent) return setError('Choose an event.')
-      result = await operate('revenue', { id: newRecordId(), eventId: chosenEvent, status, ...fields })
+      result = await operate('revenue', { id: recordId, eventId: chosenEvent, status, ...fields })
     }
     if ('error' in result) return setError(result.error)
     close()
@@ -131,8 +133,8 @@ function RevenueEditor({ data, eventId, operate, pending, row, receiving, close 
         </div>
       </>}
       <div><Label htmlFor="revenue-date">{dateIsReceipt ? 'Received date' : 'Expected date'}</Label>
-        <Input id="revenue-date" name="date" type="date" required max={dateIsReceipt ? localToday() : undefined}
-          defaultValue={receiving ? localToday() : (row?.status === 'Received' ? row.receivedOn : row?.expectedOn) ?? localToday()} /></div>
+        <Input id="revenue-date" name="date" type="date" required max={dateIsReceipt ? businessToday() : undefined}
+          defaultValue={receiving ? businessToday() : (row?.status === 'Received' ? row.receivedOn : row?.expectedOn) ?? businessToday()} /></div>
       {row && !receiving && <div><Label htmlFor="revenue-reason">{correcting ? 'Reason for correction' : 'Reason for change (optional)'}</Label>
         <Textarea id="revenue-reason" name="reason" rows={2} maxLength={2000} required={correcting} /></div>}
       <FormError message={error} />

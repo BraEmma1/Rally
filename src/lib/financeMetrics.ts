@@ -8,6 +8,8 @@
 // - Available budget = budget - actual expenses - outstanding commitments.
 // - Budget utilization = (actual expenses + outstanding commitments) / budget.
 // - Revenue counts only records that are not voided.
+// - Overspending and unbudgeted spending are judged per event, then combined, so
+//   one event's unused budget or allocation never hides another event's overspend.
 
 export const financeCategories = ['Venue', 'Production', 'Marketing', 'Travel', 'Hospitality', 'Other'] as const
 export type FinanceCategory = typeof financeCategories[number]
@@ -46,7 +48,11 @@ export interface FinanceTotals {
   // Received revenue less actual expenses.
   net: number
   pendingRequests: number
+  // Some event's actual expenses and commitments exceed its own budget.
   overBudget: boolean
+  // How many events are over budget, and by how much in total.
+  overBudgetEvents: number
+  overBudgetBy: number
   // Spending or commitments with no event budget at all.
   unbudgeted: boolean
 }
@@ -57,11 +63,14 @@ export interface SpendingLine {
   allocated: number
   actual: number
   committed: number
-  // allocated - actual - committed. Negative when overspent.
+  // allocated - actual - committed, summed over events. Negative when overspent.
   variance: number
+  // In some event, spending on this line exceeds that event's allocation for it.
   overspent: boolean
-  // Spending or commitments with no allocation for this line.
+  // In some event, there is spending on this line but no allocation for it there.
   unbudgeted: boolean
+  // The spending (actual and committed) on this line in events without an allocation for it.
+  unbudgetedAmount: number
 }
 
 const total = <T>(rows: T[], amount: (row: T) => number) => rows.reduce((sum, row) => sum + amount(row), 0)
@@ -89,36 +98,55 @@ export function financeTotals(records: FinanceRecords): FinanceTotals {
   const received = total(revenue.filter((row) => row.status === 'Received'), (row) => row.amount)
   const expected = total(revenue.filter((row) => row.status === 'Expected'), (row) => row.amount)
   const available = budget - actual - commitments
+  // Budget and spending per event: an organization-wide view must not let one
+  // event's unused budget absorb another event's overspending.
+  const events = new Map<string, { budget: number; spent: number }>()
+  const event = (id: string) => events.get(id) ?? events.set(id, { budget: 0, spent: 0 }).get(id)!
+  for (const row of records.budgets) event(row.eventId).budget += row.total
+  for (const row of [...actualExpenses(records.expenses), ...outstandingCommitments(records.requests)]) event(row.eventId).spent += row.amount
   const budgeted = new Set(records.budgets.map((row) => row.eventId))
-  const spentEvents = [...actualExpenses(records.expenses), ...outstandingCommitments(records.requests)].map((row) => row.eventId)
+  const over = [...events.values()].filter((row) => row.budget > 0 && row.spent > row.budget)
   return {
     budget, actual, commitments, available, expected, received, net: received - actual,
     utilization: budget > 0 ? Math.round(((actual + commitments) / budget) * 100) : null,
     pendingRequests: records.requests.filter((row) => row.status === 'Pending').length,
-    overBudget: budget > 0 && available < 0,
-    unbudgeted: spentEvents.some((eventId) => !budgeted.has(eventId)),
+    overBudget: over.length > 0,
+    overBudgetEvents: over.length,
+    overBudgetBy: total(over, (row) => row.spent - row.budget),
+    unbudgeted: [...events].some(([id, row]) => row.spent > 0 && !budgeted.has(id)),
   }
 }
 
 type LineKey = (row: { departmentId: string | null; category: FinanceCategory }) => string
 
+type Cell = { allocated: number; actual: number; committed: number }
+
+// Each line is first evaluated per event (an allocation covers spending in its own
+// event only), then the events are combined: amounts add up, and a line is
+// overspent or unbudgeted when it is in any event.
 function spendingLines(records: FinanceRecords, key: LineKey, split: (key: string) => Pick<SpendingLine, 'departmentId' | 'category'>) {
-  const lines = new Map<string, SpendingLine>()
-  const line = (id: string) => {
-    let current = lines.get(id)
-    if (!current) {
-      current = { ...split(id), allocated: 0, actual: 0, committed: 0, variance: 0, overspent: false, unbudgeted: false }
-      lines.set(id, current)
-    }
-    return current
+  const lines = new Map<string, Map<string, Cell>>()
+  const cell = (id: string, eventId: string) => {
+    const events = lines.get(id) ?? lines.set(id, new Map()).get(id)!
+    return events.get(eventId) ?? events.set(eventId, { allocated: 0, actual: 0, committed: 0 }).get(eventId)!
   }
-  for (const budget of records.budgets) for (const row of budget.allocations) line(key(row)).allocated += row.amount
-  for (const row of actualExpenses(records.expenses)) line(key(row)).actual += row.amount
-  for (const row of outstandingCommitments(records.requests)) line(key(row)).committed += row.amount
-  return [...lines.values()].map((row) => {
-    const spent = row.actual + row.committed
-    return { ...row, variance: row.allocated - spent, overspent: row.allocated > 0 && spent > row.allocated,
-      unbudgeted: row.allocated === 0 && spent > 0 }
+  for (const budget of records.budgets) for (const row of budget.allocations) cell(key(row), budget.eventId).allocated += row.amount
+  for (const row of actualExpenses(records.expenses)) cell(key(row), row.eventId).actual += row.amount
+  for (const row of outstandingCommitments(records.requests)) cell(key(row), row.eventId).committed += row.amount
+  return [...lines].map(([id, events]): SpendingLine => {
+    const line = { ...split(id), allocated: 0, actual: 0, committed: 0, variance: 0, overspent: false, unbudgeted: false, unbudgetedAmount: 0 }
+    for (const row of events.values()) {
+      const spent = row.actual + row.committed
+      line.allocated += row.allocated
+      line.actual += row.actual
+      line.committed += row.committed
+      if (row.allocated > 0 && spent > row.allocated) line.overspent = true
+      if (row.allocated === 0 && spent > 0) {
+        line.unbudgeted = true
+        line.unbudgetedAmount += spent
+      }
+    }
+    return { ...line, variance: line.allocated - line.actual - line.committed }
   })
 }
 
@@ -155,3 +183,13 @@ export function parseAmount(value: FormDataEntryValue | string | null) {
 }
 
 export const amountInput = (amount: number) => (amount / 100).toFixed(2)
+
+// The financial business date: today's calendar date in Ghana (Africa/Accra, UTC+0
+// without daylight saving), whatever the browser's time zone. The database applies
+// the same rule (finance_business_date()): payment and receipt dates may not be later.
+export const financeTimeZone = 'Africa/Accra'
+const businessDateParts = new Intl.DateTimeFormat('en-CA', { timeZone: financeTimeZone, year: 'numeric', month: '2-digit', day: '2-digit' })
+export function financeBusinessDate(now = new Date()) {
+  const part = (type: string) => businessDateParts.formatToParts(now).find((item) => item.type === type)?.value ?? ''
+  return part('year') + '-' + part('month') + '-' + part('day')
+}

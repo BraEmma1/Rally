@@ -27,16 +27,23 @@ export function BudgetStatus({ totals }: { totals: FinanceTotals }) {
   return <Badge variant="success">Within budget</Badge>
 }
 
+// Evaluated per event: across events, a line can be both unbudgeted (in one event)
+// and overspent (in another), and an allocation elsewhere never hides either.
 function LineStatus({ line }: { line: SpendingLine }) {
-  if (line.unbudgeted) return <Badge variant="warning">Unbudgeted</Badge>
-  if (line.overspent) return <Badge variant="error">Overspent</Badge>
+  if (line.unbudgeted || line.overspent) return <div className="flex flex-wrap items-center gap-1">
+    {line.unbudgeted && <Badge variant="warning">Unbudgeted</Badge>}
+    {line.overspent && <Badge variant="error">Overspent</Badge>}
+    {line.unbudgeted && line.allocated > 0 && <span className="text-xs text-gray-600">{money(line.unbudgetedAmount)} without an allocation in its event</span>}
+  </div>
   if (!line.actual && !line.committed) return <Badge variant="gray">No spending</Badge>
   return <Badge variant="success">Within allocation</Badge>
 }
 
 export function FinanceAlerts({ totals, eventId }: { totals: FinanceTotals; eventId: string }) {
   const alerts = [
-    totals.overBudget && 'Spending and outstanding commitments exceed the budget by ' + money(-totals.available) + '.',
+    totals.overBudget && (eventId ? 'Spending and outstanding commitments exceed the budget by ' + money(totals.overBudgetBy) + '.'
+      : 'Spending and outstanding commitments exceed the budget of ' + totals.overBudgetEvents + ' '
+        + (totals.overBudgetEvents === 1 ? 'event' : 'events') + ' by ' + money(totals.overBudgetBy) + (totals.overBudgetEvents === 1 ? '.' : ' in total.')),
     totals.unbudgeted && (eventId ? 'This event has spending or commitments but no budget.' : 'Some events have spending or commitments but no budget.'),
   ].filter(Boolean)
   return <>
@@ -160,7 +167,7 @@ export function FinancialReports({ data, eventId }: SectionProps) {
       <SpendingTable data={data} kind="category" label="Category expenditure" lines={categoryLines(records)} />
     </Section>
     <Section title="Allocation variances">
-      <p className="mb-3 text-sm text-gray-600">Unbudgeted lines have spending or commitments without an allocation for that department and category.</p>
+      <p className="mb-3 text-sm text-gray-600">Each event is checked against its own allocations. Unbudgeted lines have spending or commitments in an event without an allocation there for that department and category; overspent lines exceed an event’s allocation.</p>
       <SpendingTable data={data} kind="allocation" label="Allocation variances" lines={allocationLines(records)} />
     </Section>
     <Section title="Revenue against expenses">

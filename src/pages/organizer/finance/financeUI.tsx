@@ -6,9 +6,10 @@ import { Label, Select } from '@/components/ui/Input'
 import { LoadingState } from '@/components/ui/States'
 import { departmentsPath, financePath } from '@/lib/departmentPreview'
 import {
-  changeFinance, FinanceAccessError, loadFinance, type FinanceAction, type FinanceWorkspace, type LiveExpense, type LiveRevenue,
+  changeFinance, FinanceAccessError, FinanceUnconfirmedError, financeWriteApplied, loadFinance,
+  type FinanceAction, type FinanceWorkspace, type LiveExpense, type LiveRevenue,
 } from '@/lib/finance'
-import type { RequestStatus } from '@/lib/financeMetrics'
+import { financeBusinessDate, type RequestStatus } from '@/lib/financeMetrics'
 import type { OrgRole } from '@/lib/supabase'
 import { PreviewSheet } from '@/preview/departments/DepartmentDialogs'
 import { linkStyle } from '@/preview/operationsUI'
@@ -24,6 +25,9 @@ export type Operate = (action: FinanceAction, payload: Record<string, unknown>) 
 // Loads one person's view of one organization's finances. A result for another
 // key (organization, role or person) is dropped, never shown. After a write the
 // workspace reloads from the database, so every figure reflects stored records.
+// When a write's outcome is unknown (the connection failed before the answer), the
+// workspace reloads and checks whether it took effect; a retry is always safe,
+// because creations keep their id and every other change is versioned or one-way.
 export function useFinanceWorkspace(organizationId: string, role: OrgRole, personId: string) {
   const key = [organizationId, role, personId].join(':')
   const [state, setState] = useState<{ key: string; value: Loaded }>({ key, value: { status: 'loading' } })
@@ -59,11 +63,28 @@ export function useFinanceWorkspace(organizationId: string, role: OrgRole, perso
       if (current.current === started) setState({ key: started, value })
       return { id }
     } catch (error) {
+      if (error instanceof FinanceUnconfirmedError) return reconcile(started, action, payload)
       return { error: error instanceof Error ? error.message : 'Could not save the financial record.' }
     } finally {
       writing.current = false
       setPending(false)
     }
+  }
+
+  async function reconcile(started: string, action: FinanceAction, payload: Record<string, unknown>) {
+    const value = await read()
+    if (value.status !== 'ready') {
+      return { error: 'The connection failed before the result arrived, and the latest records could not be loaded. '
+        + 'Check your connection and try again: the change cannot be recorded twice.' }
+    }
+    if (current.current === started) setState({ key: started, value })
+    if (financeWriteApplied(value.data, action, payload)) return { id: String(payload.id ?? '') }
+    if (['expense', 'request', 'revenue', 'settle'].includes(action)) {
+      return { error: 'The connection failed before the result arrived, and the change is not in the latest records. '
+        + 'Try again: it cannot be recorded twice.' }
+    }
+    return { error: 'The connection failed before the result arrived. The latest records are shown: '
+      + 'check whether the change was saved before trying again.' }
   }
 
   const value: Loaded = state.key === key ? state.value : { status: 'loading' }
@@ -177,10 +198,8 @@ export function departmentChoices(data: FinanceWorkspace, eventId: string, curre
     && (data.canManage || (eventId && data.departmentEvents[department.id]?.includes(eventId))))
 }
 
-export const localToday = () => {
-  const now = new Date()
-  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
-}
+// Payment and receipt dates may not be later than today in Ghana (see financeBusinessDate).
+export const businessToday = () => financeBusinessDate()
 
 export const shortDate = (value: string | null) => value ? value.slice(0, 10) : ''
 

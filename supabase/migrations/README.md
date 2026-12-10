@@ -107,20 +107,34 @@ integer pesewas between 1 and 100,000,000,000 (GHS 1,000,000,000.00):
 
 Every relationship (event, department, request) uses a composite foreign key
 that includes `organization_id`, so a record cannot point into another
-organization. Payment and receipt dates cannot be in the future. Nothing is
-deleted: expenses and revenue are corrected (with a reason) or voided (with a
-reason and the voider), and voided records stay visible but count in no total.
-Voiding a settlement returns its request to Approved. Guard triggers refuse
+organization. Payment and receipt dates use the Ghana business date
+(`finance_business_date()`, Africa/Accra, UTC+0 without daylight saving): they
+may be today or earlier there, whatever the server or session time zone. Expected
+revenue dates may be in the future. Nothing is deleted: expenses and revenue are
+corrected (with a reason) or voided (with a reason and the voider), and voided
+records stay visible but count in no total. A settlement always records the
+approved amount, department and category, and a correction may change only its
+description and payment date. Voiding a settlement returns its request to
+Approved, and settling it again records the same approved amount; there are no
+partial settlements and an approved request is never changed. Guard triggers refuse
 deletes, edits to a voided record, changes to a decided request, edits to the
 history, and every update that does not advance `version` by one.
 
 Clients have SELECT on the six tables under RLS. Owners and administrators read
 their organization's finances. Everyone else reads only the expense requests
-they submitted, and those requests' history. Every write goes through
+they submitted, and those requests' history. The app reads through
+`get_finance_snapshot(uuid)`, a `SECURITY INVOKER` function (so the same
+policies decide every row) that returns all six record sets from one statement,
+and therefore one MVCC snapshot: a settlement or void committing during the read
+cannot make the totals count an amount twice or not at all. Every write goes through
 `change_event_finance(uuid, text, jsonb)`, which takes the actor from the session,
 locks the authority rows in the B03/B04 order (department, event, account,
 membership, department link, event assignment) before the finance record, and
-refuses archived events. Owners and administrators manage budgets, expenses,
+refuses archived events. Creating an expense, request or revenue record is
+idempotent per client-chosen id: the same person resending the same creation (for
+example after a lost response, or concurrently) gets the original id back with no
+second record or history entry, and any other reuse of the id is refused. Owners
+and administrators manage budgets, expenses,
 reviews, settlements and revenue. An event manager may submit a request for an
 event they manage, against a department assigned to that event. Department
 leadership grants nothing.

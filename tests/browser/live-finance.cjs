@@ -73,6 +73,11 @@ function reset() {
     finance_activity: [],
     writes: [],
     reads: [],
+    directReads: [],
+    // Network faults for the next write of an action: 'drop-request' (never reaches the
+    // database) or 'lose-response' (commits, then the connection fails).
+    faults: [],
+    failReads: 0,
     unavailable: false,
     deny: false,
   }
@@ -99,6 +104,19 @@ const matches = (row, url) => [...url.searchParams].every(([key, value]) => {
   return true
 })
 
+// get_finance_snapshot: everything in one answer, with the same visibility as the
+// read policies (an event manager receives only their own requests and their history).
+function snapshotFor(id, orgId) {
+  const visible = (table) => state[table].filter((row) => row.organization_id === orgId)
+  if (isManager(id)) {
+    const requests = visible('finance_expense_requests').filter((row) => row.requested_by === id)
+    return { budgets: [], allocations: [], expenses: [], revenue: [], requests,
+      activity: visible('finance_activity').filter((row) => row.entity === 'request' && requests.some((item) => item.id === row.entity_id)) }
+  }
+  return { budgets: visible('event_budgets'), allocations: visible('event_budget_allocations'), expenses: visible('finance_expenses'),
+    requests: visible('finance_expense_requests'), revenue: visible('finance_revenue'), activity: visible('finance_activity').slice(0, 200) }
+}
+
 function audit(actor, entity, entityId, eventId, action, reason = null, after = null) {
   state.finance_activity.unshift({ id: randomUUID(), organization_id: org, event_id: eventId, entity, entity_id: entityId, action,
     actor_id: actor, reason, created_at: new Date().toISOString(), before: null, after })
@@ -111,6 +129,14 @@ function changeFinance(actor, action, p) {
   const managerAction = action === 'request'
   if (isManager(actor) && !managerAction) return fail('42501', 'Finance access denied.')
   const eventOf = (id) => state.events.find((row) => row.id === id)
+  if (['expense', 'request', 'revenue'].includes(action)) {
+    // As in the database: the same person resending the same creation gets the original back.
+    const saved = [...state.finance_expenses, ...state.finance_expense_requests, ...state.finance_revenue].find((row) => row.id === p.id)
+    if (saved) {
+      const same = (saved.recorded_by ?? saved.requested_by) === actor && saved.amount === p.amount && saved.description === p.description
+      return same ? p.id : fail('55000', 'This record was already saved with different details. Refresh to see it.')
+    }
+  }
   if (action === 'budget') {
     const current = state.event_budgets.find((row) => row.event_id === p.eventId)
     if ((current?.version ?? 0) !== p.version) return fail('55000', 'This budget changed since you opened it. Refresh and try again.')
@@ -205,8 +231,8 @@ function caller(request) {
   }
 }
 
-async function open(base, person, pathname, { width = 1440, height = 1000 } = {}) {
-  const context = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' })
+async function open(base, person, pathname, { width = 1440, height = 1000, timezoneId } = {}) {
+  const context = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce', ...(timezoneId ? { timezoneId } : {}) })
   await context.addInitScript((session) => {
     if (!sessionStorage.getItem('finance-fixture')) {
       localStorage.setItem('sb-localhost-auth-token', JSON.stringify(session))
@@ -232,6 +258,8 @@ async function open(base, person, pathname, { width = 1440, height = 1000 } = {}
     if (name === 'token') return respond(testSession(person))
     if (name === 'logout') return intercept.fulfill({ status: 204, headers })
     if (method === 'GET' && financeTables.includes(name)) {
+      // The app reads finances only through get_finance_snapshot; a direct table read is a regression.
+      state.directReads.push(id + ' ' + name)
       state.reads.push(id + ' ' + name)
       if (state.unavailable) return intercept.fulfill({ status: 404, headers, json: { code: 'PGRST205', message: 'schema unavailable' } })
       let rows = state[name].filter((row) => matches(row, url))
@@ -249,11 +277,23 @@ async function open(base, person, pathname, { width = 1440, height = 1000 } = {}
     if (method === 'GET' && name === 'organization_department_events') {
       return respond(state.departmentEvents.filter((row) => matches(row, url) && (!isManager(id) || state.eventTeam.some((team) => team.user_id === id && team.event_id === row.event_id))))
     }
+    if (method === 'POST' && name === 'get_finance_snapshot') {
+      state.reads.push(id + ' ' + name)
+      if (state.unavailable || state.failReads > 0) {
+        state.failReads = Math.max(0, state.failReads - 1)
+        return intercept.fulfill({ status: 404, headers, json: { code: 'PGRST202', message: 'function unavailable' } })
+      }
+      return respond(snapshotFor(id, req.postDataJSON().p_organization_id))
+    }
     if (method === 'POST' && name === 'change_event_finance') {
       const body = req.postDataJSON()
       state.writes.push({ actor: id, ...body })
       await delay(60)
+      const at = state.faults.findIndex((row) => row.action === body.p_action)
+      const fault = at === -1 ? null : state.faults.splice(at, 1)[0].mode
+      if (fault === 'drop-request') return intercept.abort('failed')
       const result = changeFinance(id, body.p_action, body.p_payload)
+      if (fault === 'lose-response') return intercept.abort('failed')
       if (result && typeof result === 'object') return intercept.fulfill({ status: result.code === '42501' ? 403 : 400, headers, json: result })
       return respond(result)
     }
@@ -395,16 +435,47 @@ async function ownerFlows(base) {
   assert.deepEqual({ ...recorded.p_payload, id: '' }, { id: '', eventId: summit, departmentId: null, category: 'Marketing',
     description: 'Badge printing', amount: 25_000, date: recorded.p_payload.date })
   assert.equal(['recordedBy', 'personId', 'recorded_by', 'actor'].some((key) => key in recorded.p_payload), false)
-  await button(main(page), 'Correct expense Badge printing').click()
+  // Regression (the old amount was once sent): a field focused before the sheet's first
+  // frame must keep focus. Before the fix, the sheet's delayed initial focus moved to
+  // Description between a fill's focus and its typing, so '240' went into the
+  // description and the amount stayed 250.00. Here the amount is focused the moment it
+  // is inserted, the sheet's frame is allowed to pass, and only then is text typed.
+  const focusedAfterFrame = await page.evaluate(async (label) => {
+    await new Promise((resolve) => {
+      const observer = new MutationObserver(() => {
+        const amount = document.getElementById('cost-amount')
+        if (!amount) return
+        observer.disconnect()
+        amount.focus()
+        amount.select()
+        resolve()
+      })
+      observer.observe(document.body, { childList: true, subtree: true })
+      document.querySelector('[aria-label="' + label + '"]').click()
+    })
+    const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()))
+    await frame()
+    await frame()
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    await frame()
+    return document.activeElement?.id
+  }, 'Correct expense Badge printing')
   sheet = dialog(page, 'Correct expense')
-  await sheet.getByLabel('Amount (GHS)').fill('240')
+  assert.equal(focusedAfterFrame, 'cost-amount', 'the sheet must not move focus away from a field already in use')
+  await page.keyboard.insertText('240')
+  assert.deepEqual([await sheet.getByLabel('Amount (GHS)').inputValue(), await sheet.getByLabel('Description').inputValue()], ['240', 'Badge printing'])
   await button(sheet, 'Save correction').click()
   await sheet.getByRole('alert').filter({ hasText: 'Enter the reason for this correction.' }).waitFor()
+  assert.equal(await sheet.getByLabel('Amount (GHS)').inputValue(), '240', 'a validation error keeps the typed amount')
   await sheet.getByLabel('Reason for correction').fill('Printer discount')
   await button(sheet, 'Save correction').click()
   await sheet.waitFor({ state: 'detached' })
-  assert.deepEqual([lastWrite().p_action, lastWrite().p_payload.version, lastWrite().p_payload.amount, lastWrite().p_payload.reason],
-    ['correct-expense', 1, 24_000, 'Printer discount'])
+  // The whole payload, not only the amount: the race corrupted the description.
+  assert.deepEqual(lastWrite().p_payload, { id: recorded.p_payload.id, version: 1, departmentId: null, category: 'Marketing',
+    description: 'Badge printing', amount: 24_000, date: recorded.p_payload.date, reason: 'Printer discount' })
+  const persisted = state.finance_expenses.find((row) => row.id === recorded.p_payload.id)
+  assert.deepEqual([persisted.amount, persisted.description, persisted.version], [24_000, 'Badge printing', 2])
+  await main(page).getByRole('table', { name: 'Recorded expenses' }).getByText('GHS 240.00').waitFor()
   await button(main(page), 'Void expense Badge printing').click()
   sheet = dialog(page, 'Void expense')
   await sheet.getByLabel('Reason').fill('Duplicate entry')
@@ -413,7 +484,7 @@ async function ownerFlows(base) {
   assert.equal(await main(page).getByRole('table', { name: 'Recorded expenses' }).getByText('Badge printing', { exact: true }).count(), 0)
   await main(page).getByLabel('Show 1 voided expense').check()
   await main(page).getByText('Voided by Ama Owner: Duplicate entry').waitFor()
-  done('expenses: actor comes from the session, corrections need a reason and voids stay visible on request')
+  done('expenses: actor comes from the session, corrections need a reason and send exactly the typed values, voids stay visible')
 
   // Requests: no self-review, approve with comment, settle, then totals move.
   await page.goto(base + '/organizer/finance/requests', { waitUntil: 'domcontentloaded' })
@@ -432,10 +503,24 @@ async function ownerFlows(base) {
   await button(sheet, 'Approve request').click()
   await sheet.getByText('Approved · unsettled').waitFor()
   assert.deepEqual(lastWrite().p_payload, { id: 'f0600000-0000-4000-8000-000000000040', comment: 'Quote confirmed.' })
+  await sheet.getByText('It records the approved amount of GHS 12,000.00; a settlement cannot be partial or for a different amount.').waitFor()
   await button(sheet, 'Record settlement').click()
   await sheet.getByRole('table', { name: 'Request history' }).getByRole('cell', { name: 'Settled', exact: true }).waitFor()
   assert.equal(lastWrite().p_action, 'settle')
   assert.equal(await button(sheet, 'Record settlement').count(), 0, 'a settled request cannot be settled twice')
+  await page.keyboard.press('Escape')
+  // The settlement's correction and void explain the restriction truthfully: the amount stays the approved one.
+  await page.goto(base + '/organizer/finance/expenses', { waitUntil: 'domcontentloaded' })
+  await button(main(page), 'Correct expense Stage sound').click()
+  sheet = dialog(page, 'Correct expense')
+  await sheet.getByText('only its description and payment date can be corrected', { exact: false }).waitFor()
+  await sheet.getByText('settling it again records the same approved amount', { exact: false }).waitFor()
+  assert.equal(await sheet.getByLabel('Amount (GHS)').count(), 0)
+  assert.equal(await sheet.getByText('record a different payment', { exact: false }).count(), 0)
+  await page.keyboard.press('Escape')
+  await button(main(page), 'Void expense Stage sound').click()
+  sheet = dialog(page, 'Void expense')
+  await sheet.getByText('Settling it again records the same approved amount.', { exact: false }).waitFor()
   await page.keyboard.press('Escape')
   await page.goto(base + '/organizer/finance?event=' + summit, { waitUntil: 'domcontentloaded' })
   await heading(page, 'Financial Overview').waitFor()
@@ -476,7 +561,14 @@ async function ownerFlows(base) {
   await main(page).getByRole('table', { name: 'Department expenditure' }).waitFor()
   await main(page).getByRole('table', { name: 'Category expenditure' }).waitFor()
   await main(page).getByRole('table', { name: 'Financial activity' }).getByText('Printer discount').waitFor()
-  done('reports: department, category and allocation variances flag unbudgeted spending; history keeps reasons')
+  // Organization-wide, the Summit's Venue allocation must not cover Venue spending at Founders Forum, which has none.
+  state.finance_expenses.unshift(expense({ id: randomUUID(), event_id: forum, department_id: venue, category: 'Venue', description: 'Forum hall', amount: 200_000 }))
+  await page.goto(base + '/organizer/finance/reports', { waitUntil: 'domcontentloaded' })
+  const orgLines = main(page).getByRole('table', { name: 'Allocation variances' })
+  const venueLine = orgLines.getByRole('row', { name: /Venue Operations Venue/ })
+  await venueLine.getByText('Unbudgeted', { exact: true }).waitFor()
+  await venueLine.getByText('GHS 2,000.00 without an allocation in its event').waitFor()
+  done('reports: department, category and allocation variances flag unbudgeted spending per event; history keeps reasons')
 
   // Event detail Finance tab.
   await page.goto(base + '/organizer/events/' + summit + '?tab=finance', { waitUntil: 'domcontentloaded' })
@@ -528,11 +620,99 @@ async function managerFlows(base) {
   assert.equal(await button(detail, 'Approve request').count(), 0)
   assert.equal(await button(detail, 'Record settlement').count(), 0)
   await page.keyboard.press('Escape')
-  const leaked = state.reads.filter((row) => row.startsWith(manager) && !/finance_expense_requests|finance_activity/.test(row))
-  assert.deepEqual(leaked, [], 'an event manager never reads budgets, allocations, expenses or revenue')
+  assert.ok(state.reads.includes(manager + ' get_finance_snapshot'))
+  assert.deepEqual(state.reads.filter((row) => row.startsWith(manager) && !row.endsWith(' get_finance_snapshot')), [],
+    'an event manager reads finances only through the snapshot, which RLS limits to their own requests')
   await page.goto(base + '/organizer/events/' + summit + '?tab=finance', { waitUntil: 'domcontentloaded' })
   await main(page).getByRole('region', { name: 'Event finances' }).getByRole('heading', { name: 'My expense requests' }).waitFor()
   done('event manager: permission state, own requests only, managed events and linked departments, no review or settlement')
+  await context.close()
+}
+
+// Ambiguous network failures: the client keeps one id per intended record and
+// reconciles from a fresh snapshot, so nothing is lost and nothing is recorded twice.
+async function retryFlows(base) {
+  reset()
+  const accraToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Accra' }).format(new Date())
+  // A browser in UTC+14 still offers and sends the Ghana business date.
+  const { context, page } = await open(base, owner, '/organizer/finance/expenses', { timezoneId: 'Pacific/Kiritimati' })
+  await heading(page, 'Expenses').waitFor()
+  const writesOf = (action) => state.writes.filter((row) => row.p_action === action)
+
+  // The expense commits but its response is lost: the client finds it in a fresh snapshot.
+  state.faults.push({ action: 'expense', mode: 'lose-response' })
+  await button(main(page), 'Record expense').click()
+  let sheet = dialog(page, 'Record expense')
+  const paymentDate = sheet.getByLabel('Payment date')
+  assert.deepEqual([await paymentDate.getAttribute('max'), await paymentDate.inputValue()], [accraToday, accraToday])
+  await sheet.getByLabel('Description').fill('Generator hire')
+  await sheet.getByLabel('Event').selectOption(summit)
+  await sheet.getByLabel('Category').selectOption('Production')
+  await sheet.getByLabel('Amount (GHS)').fill('900')
+  await button(sheet, 'Record expense').click()
+  await sheet.waitFor({ state: 'detached' })
+  assert.equal(writesOf('expense').length, 1)
+  assert.equal(writesOf('expense')[0].p_payload.date, accraToday)
+  assert.equal(state.finance_expenses.filter((row) => row.description === 'Generator hire').length, 1)
+  await main(page).getByRole('table', { name: 'Recorded expenses' }).getByText('Generator hire').waitFor()
+  done('a committed expense whose response is lost is confirmed from a fresh snapshot, once; dates follow Ghana in any browser time zone')
+
+  // The revenue request never arrives: the form says so, and the retry reuses the same id.
+  await page.goto(base + '/organizer/finance/revenue', { waitUntil: 'domcontentloaded' })
+  await heading(page, 'Revenue Management').waitFor()
+  state.faults.push({ action: 'revenue', mode: 'drop-request' })
+  await button(main(page), 'Add revenue').click()
+  sheet = dialog(page, 'Add revenue')
+  await sheet.getByLabel('Description').fill('Merchandise')
+  await sheet.getByLabel('Event').selectOption(summit)
+  await sheet.getByLabel('Revenue source').selectOption('Other income')
+  await sheet.getByLabel('Amount (GHS)').fill('350')
+  await button(sheet, 'Save revenue').click()
+  await sheet.getByRole('alert').filter({ hasText: 'the change is not in the latest records. Try again: it cannot be recorded twice.' }).waitFor()
+  assert.equal(state.finance_revenue.filter((row) => row.description === 'Merchandise').length, 0)
+  await button(sheet, 'Save revenue').click()
+  await sheet.waitFor({ state: 'detached' })
+  assert.equal(writesOf('revenue').length, 2)
+  assert.equal(writesOf('revenue')[0].p_payload.id, writesOf('revenue')[1].p_payload.id)
+  assert.equal(state.finance_revenue.filter((row) => row.description === 'Merchandise').length, 1)
+  done('a revenue request lost in transit can be retried with the same id and is recorded once')
+
+  // The request commits, its response is lost and the confirming read fails too: the
+  // person retries, the database recognises the same creation, and there is still one.
+  await page.goto(base + '/organizer/finance/requests', { waitUntil: 'domcontentloaded' })
+  await heading(page, 'Expense Requests').waitFor()
+  state.faults.push({ action: 'request', mode: 'lose-response' })
+  state.failReads = 1
+  await button(main(page), 'Request funds').click()
+  sheet = dialog(page, 'Request funds')
+  await sheet.getByLabel('Description').fill('Courier fees')
+  await sheet.getByLabel('Event').selectOption(summit)
+  await sheet.getByLabel('Category').selectOption('Other')
+  await sheet.getByLabel('Amount (GHS)').fill('45')
+  await button(sheet, 'Submit request').click()
+  await sheet.getByRole('alert').filter({ hasText: 'the latest records could not be loaded' }).waitFor()
+  assert.equal(state.finance_expense_requests.filter((row) => row.description === 'Courier fees').length, 1)
+  await button(sheet, 'Submit request').click()
+  await sheet.waitFor({ state: 'detached' })
+  assert.equal(writesOf('request').length, 2)
+  assert.equal(writesOf('request')[0].p_payload.id, writesOf('request')[1].p_payload.id)
+  assert.equal(state.finance_expense_requests.filter((row) => row.description === 'Courier fees').length, 1)
+  assert.equal(state.finance_activity.filter((row) => row.action === 'submitted' && row.after?.description === 'Courier fees').length, 1)
+  await button(main(page), 'Courier fees').waitFor()
+  done('a committed request whose response and confirmation are lost is retried safely: the database returns the original')
+
+  // A settlement whose response is lost is confirmed by its request now being settled.
+  const stage = state.finance_expense_requests.find((row) => row.description === 'Stage sound')
+  Object.assign(stage, { status: 'Approved', reviewed_by: admin, reviewed_at: '2026-12-03T09:00:00Z', review_comment: 'Fine' })
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  state.faults.push({ action: 'settle', mode: 'lose-response' })
+  await button(main(page), 'Stage sound').click()
+  sheet = dialog(page, 'Expense request details')
+  await button(sheet, 'Record settlement').click()
+  await sheet.getByRole('table', { name: 'Request history' }).getByRole('cell', { name: 'Settled', exact: true }).waitFor()
+  assert.equal(await sheet.getByRole('alert').count(), 0)
+  assert.equal(state.finance_expenses.filter((row) => row.request_id === stage.id).length, 1)
+  done('a settlement whose response is lost is confirmed from the snapshot and never repeated')
   await context.close()
 }
 
@@ -592,6 +772,8 @@ async function productionChecks() {
         await heading(page, 'Financial Overview').waitFor()
         await page.getByRole('link', { name: 'Finance', exact: true }).first().waitFor()
         await main(page).getByRole('table', { name: 'Event finances' }).waitFor()
+        assert.ok(state.reads.includes(owner + ' get_finance_snapshot'))
+        assert.deepEqual(state.directReads, [])
         done('production build with VITE_RALLY_LIVE_FINANCE=1 serves live Finance')
       } else {
         await page.waitForURL(server.base + '/organizer')
@@ -602,6 +784,7 @@ async function productionChecks() {
         assert.equal(state.reads.length, 0, 'no finance table is read when the flag is off')
         const assets = fs.readdirSync(path.join(server.outDir, 'assets')).map((file) => fs.readFileSync(path.join(server.outDir, 'assets', file), 'utf8')).join('\n')
         assert.equal(assets.includes('change_event_finance'), false)
+        assert.equal(assets.includes('get_finance_snapshot'), false)
         done('production build with the flag off has no Finance route, link, tab, reads or RPC')
       }
       await context.close()
@@ -621,6 +804,7 @@ async function run() {
     try {
       await ownerFlows(server.base)
       await managerFlows(server.base)
+      await retryFlows(server.base)
       await failureStates(server.base)
     } finally {
       server.stop()
@@ -628,7 +812,8 @@ async function run() {
   }
   assert.deepEqual(errors, [])
   assert.deepEqual(state.writes.filter((row) => row.leak || row.blocked), [])
-  done('no page errors, sample data leaks or unexpected writes')
+  assert.deepEqual(state.directReads, [], 'finances are read through get_finance_snapshot only')
+  done('no page errors, sample data leaks, direct finance table reads or unexpected writes')
   console.log('TOTAL', checks.length, 'PASS')
 }
 

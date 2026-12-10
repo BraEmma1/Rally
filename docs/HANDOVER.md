@@ -113,3 +113,35 @@ agent has released or acquired the branch and worktree.
   `VITE_RALLY_LIVE_FINANCE` with `VITE_RALLY_LIVE_DEPARTMENTS` in the
   development deployment, and verify Finance as an owner, a second admin and an
   assigned event manager.
+
+## B06 review corrections — 2026-12-10 UTC
+
+- **Agent and handoff state** — Claude Code addressed the six findings of the
+  independent review of draft PR #114 on `feat/finance-management` and released
+  the branch for another independent review. No other editor was active on it.
+- **Base** — the B06 commit `1d683f6` on `feat/finance-management`; the
+  corrections are a follow-up commit on the same branch. Verify the current
+  HEAD with Git.
+- **Worktree** — primary checkout. `.impeccable/config.json`,
+  `design-reference/` and `docs/test-data/` belong to the owner and stay
+  uncommitted.
+- **Completed** — the unapplied B06 migration was corrected in place:
+  `get_finance_snapshot(uuid)` (SECURITY INVOKER, STABLE) returns every finance
+  record set from one statement, and the app reads finances only through it;
+  creations are idempotent per client-chosen id (forms keep one id per record
+  and reconcile unconfirmed writes from a fresh snapshot); payment and receipt
+  dates follow `finance_business_date()` (Ghana, Africa/Accra) instead of
+  `current_date + 1`; settlement wording now says a settlement always records
+  the approved amount; overspending and unbudgeted spending are judged per
+  event before events are combined. The correction flake was traced to dialog
+  focus moving after open (including the StrictMode effect re-run returning
+  focus to the opener) and fixed in the shared preview dialog, with a
+  deterministic regression check.
+- **Verification** — see the PR for results. Hosted behavior is unverified.
+- **Delivery state** — committed and pushed to draft PR #114. Not merged or
+  deployed. The migration is not applied to any hosted project.
+- **Exact next action** — independently review the corrections. Then, with
+  owner approval, apply the B06 migration to rally-dev, enable
+  `VITE_RALLY_LIVE_FINANCE` with `VITE_RALLY_LIVE_DEPARTMENTS` in the
+  development deployment, and verify Finance as an owner, a second admin and an
+  assigned event manager.
