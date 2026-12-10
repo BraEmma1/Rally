@@ -110,7 +110,8 @@ payloads (no actor fields):
 - issuing a purchase order
 - a partial delivery and a deposit before delivery, with overdelivery and
   overpayment refused before sending
-- voiding a payment and cancelling an order, both with reasons
+- voiding a payment and cancelling an order, both with reasons; an order with
+  a recorded delivery offers no cancellation and says why
 
 It then checks that an issued order becomes a Finance commitment, and that each
 supplier payment shows in Finance as one expense, which can only be changed in

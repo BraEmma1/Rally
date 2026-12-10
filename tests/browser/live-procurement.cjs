@@ -269,6 +269,7 @@ function changeProcurement(actor, action, p) {
     }
     case 'cancel-order':
       if (order.version !== p.version) return fail('55000', 'This purchase order changed since you opened it. Refresh and try again.')
+      if (delivered(order.id) > 0) return fail('55000', 'Deliveries are recorded against this purchase order, so it cannot be cancelled.')
       Object.assign(order, { status: 'Cancelled', cancelled_by: actor, cancel_reason: p.reason, version: order.version + 1 })
       audit(actor, 'order', order.id, order.event_id, 'cancelled', p.reason, { number: order.number, title: order.title })
       return order.id
@@ -292,7 +293,9 @@ function changeProcurement(actor, action, p) {
           version: 1, voided_at: null, voided_by: null, void_reason: null })
       }
       audit(actor, action, p.id, order.event_id, 'recorded', null, creationDetails(action, p))
-      if (delivered(order.id) === order.quantity && paid(order.id) === order.total_amount) Object.assign(order, { status: 'Closed', version: order.version + 1 })
+      // Every recorded delivery or payment advances the order version once, closing it when complete.
+      Object.assign(order, { status: delivered(order.id) === order.quantity && paid(order.id) === order.total_amount ? 'Closed' : 'Open',
+        version: order.version + 1 })
       return p.id
     }
     case 'void-delivery':
@@ -304,7 +307,7 @@ function changeProcurement(actor, action, p) {
       const expense = state.finance_expenses.find((item) => item.supplier_payment_id === row.id)
       if (expense) Object.assign(expense, { voided_at: row.voided_at, voided_by: actor, void_reason: p.reason, version: expense.version + 1 })
       const parent = state.orders.find((item) => item.id === row.order_id)
-      if (parent.status === 'Closed') Object.assign(parent, { status: 'Open', version: parent.version + 1 })
+      if (parent.status !== 'Cancelled') Object.assign(parent, { status: 'Open', version: parent.version + 1 })
       audit(actor, action === 'void-delivery' ? 'delivery' : 'payment', row.id, parent.event_id, 'voided', p.reason, { amount: row.amount, quantity: row.quantity })
       return row.id
     }
@@ -685,7 +688,10 @@ async function ownerFlows(base) {
   assert.deepEqual(lastWrite().p_payload, { id: deposit.id, reason: 'Recorded against the wrong order.' })
   await main(page).getByRole('table', { name: 'Payment history' }).getByText('Voided', { exact: true }).waitFor()
   assert.equal(state.finance_expenses[0].voided_at !== null, true)
-  const second = state.orders.find((row) => row.number === 'PO-0002')
+  // An order with a recorded delivery offers no cancellation and says why.
+  await main(page).getByText('Deliveries are recorded against this order, so it cannot be cancelled', { exact: false }).waitFor()
+  assert.equal(await button(main(page), 'Cancel purchase order').count(), 0)
+  const second =state.orders.find((row) => row.number === 'PO-0002')
   await page.goto(base + '/organizer/procurement/orders?order=' + second.id, { waitUntil: 'domcontentloaded' })
   await button(main(page), 'Cancel purchase order').click()
   sheet = dialog(page, 'Cancel purchase order')
@@ -696,7 +702,7 @@ async function ownerFlows(base) {
   assert.deepEqual(lastWrite().p_payload, { id: second.id, version: 1, reason: 'Event scaled down.' })
   await main(page).getByText('Cancelled by Ama Owner: Event scaled down.', { exact: false }).waitFor()
   assert.equal(await button(main(page), 'Record supplier payment').count(), 0)
-  done('voiding a payment and cancelling an order need reasons and keep their history')
+  done('voiding a payment and cancelling an order need reasons and keep their history; an order with a delivery cannot be cancelled')
 
   // Archived events are read-only; real event pages carry a live Procurement tab.
   await page.goto(base + '/organizer/procurement/requests?request=' + archivedRequest, { waitUntil: 'domcontentloaded' })

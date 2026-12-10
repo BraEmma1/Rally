@@ -298,6 +298,50 @@ try {
   assert.deepEqual(await orderState(p.order), { status: 'Cancelled', delivered: 0, paid: 0, expensed: 0, expenses: 0 })
   console.log('PASS cancelling an order refuses a payment waiting on it')
 
+  const orderVersionOf = async (id) => (await admin.query('SELECT version FROM purchase_orders WHERE id=$1', [id])).rows[0].version
+  p = await order(f)
+  await race({ firstActor: f.owner, firstParams: proc(f, 'cancel-order', { id: p.order, version: await orderVersionOf(p.order), reason: 'Supplier withdrew' }),
+    secondActor: f.reviewer, secondParams: proc(f, 'delivery', { id: randomUUID(), orderId: p.order, quantity: 2, date: today }), code: '55000' })
+  assert.deepEqual(await orderState(p.order), { status: 'Cancelled', delivered: 0, paid: 0, expensed: 0, expenses: 0 })
+  console.log('PASS cancelling an order refuses a delivery waiting on it')
+
+  // The other direction: a partial payment or delivery commits first, and a
+  // cancellation prepared against the order's earlier version waits on it.
+  p = await order(f)
+  let staleVersion = await orderVersionOf(p.order)
+  await race({ firstActor: f.reviewer, firstParams: proc(f, 'payment', { id: randomUUID(), orderId: p.order, amount: 250_000, date: today }),
+    secondActor: f.owner, secondParams: proc(f, 'cancel-order', { id: p.order, version: staleVersion, reason: 'Supplier withdrew' }), code: '55000' })
+  assert.deepEqual(await orderState(p.order), { status: 'Open', delivered: 0, paid: 250_000, expensed: 250_000, expenses: 1 })
+  assert.equal(await orderVersionOf(p.order), staleVersion + 1, 'a partial payment advances the open order version once')
+  console.log('PASS a cancellation prepared before a partial payment is refused as stale; the deposit stands')
+
+  staleVersion = await orderVersionOf(p.order)
+  await race({ firstActor: f.reviewer, firstParams: proc(f, 'delivery', { id: randomUUID(), orderId: p.order, quantity: 3, date: today }),
+    secondActor: f.owner, secondParams: proc(f, 'cancel-order', { id: p.order, version: staleVersion, reason: 'Supplier withdrew' }), code: '55000' })
+  assert.deepEqual(await orderState(p.order), { status: 'Open', delivered: 3, paid: 250_000, expensed: 250_000, expenses: 1 })
+  assert.equal(await orderVersionOf(p.order), staleVersion + 1, 'a partial delivery advances the open order version once')
+  // Even at the current version, an order with a recorded delivery cannot be cancelled.
+  const refused = await outcome(change(f.owner, f, 'cancel-order', { id: p.order, version: await orderVersionOf(p.order), reason: 'Supplier withdrew' }))
+  assert.equal(refused?.code, '55000')
+  assert.match(refused.message, /Deliveries are recorded against this purchase order/)
+  assert.equal((await orderState(p.order)).status, 'Open')
+  console.log('PASS a cancellation prepared before a partial delivery is refused as stale, and no order with a delivery can be cancelled')
+
+  // Numbers past PO-9999 keep every digit, also when issued concurrently.
+  f = await fixture()
+  await order(f)
+  await admin.query('ALTER TABLE procurement_counters DISABLE TRIGGER guard_procurement_counter_update')
+  await admin.query('UPDATE procurement_counters SET last_order_number = 9998 WHERE organization_id=$1', [f.org])
+  await admin.query('ALTER TABLE procurement_counters ENABLE TRIGGER guard_procurement_counter_update')
+  const [five, six] = [await purchase(f), await purchase(f)]
+  await race({ firstActor: f.owner, firstParams: proc(f, 'issue-order', { id: randomUUID(), requestId: five.request, decisionId: await decisionOf(five.request) }),
+    secondActor: f.reviewer, secondParams: proc(f, 'issue-order', { id: randomUUID(), requestId: six.request, decisionId: await decisionOf(six.request) }) })
+  await order(f)
+  ;({ rows: numbers } = await admin.query('SELECT number FROM purchase_orders WHERE organization_id=$1', [f.org]))
+  assert.deepEqual(numbers.map((row) => row.number).sort(), ['PO-0001', 'PO-10000', 'PO-10001', 'PO-9999'])
+  assert.equal(await count('SELECT last_order_number AS n FROM procurement_counters WHERE organization_id=$1', [f.org]), 10001)
+  console.log('PASS concurrent issuance across PO-9999 takes PO-9999 and PO-10000, then PO-10001, untruncated')
+
   // ---- permission changes while a write waits ----------------------------------------
   f = await fixture()
   p = await purchase(f, { approved: false })

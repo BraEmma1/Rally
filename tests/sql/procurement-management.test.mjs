@@ -239,7 +239,24 @@ await proc(otherAdmin, 'approve', { id: otherRequest, version: 3, quoteId: other
 const otherOrder = await proc(otherAdmin, 'issue-order', { id: await uuid(), requestId: otherRequest,
   decisionId: (await request(otherRequest)).current_decision_id }, otherOrg)
 assert.equal((await order(otherOrder)).number, 'PO-0001')
-done('one purchase order per approved request, from the current approval only; numbers unique per organization; an open order is a Finance commitment; requests and quotations are not')
+// Numbers keep at least four digits and are never truncated past PO-9999.
+const approvedInOther = async (title) => {
+  const id = await proc(users.other, 'request', { id: await uuid(), eventId: foreign, departmentId: foreignDepartment, title,
+    category: 'Logistics', quantity: 1, estimatedCost: 1000, requiredDate: later }, otherOrg)
+  const quoteId = await proc(users.other, 'quote', { id: await uuid(), requestId: id, supplierId: foreignSupplier, quantity: 1,
+    total: 1000, deliveryDate: later, terms: 'Cash' }, otherOrg)
+  await proc(users.other, 'select-quote', { id, version: (await request(id)).version, quoteId }, otherOrg)
+  await proc(otherAdmin, 'approve', { id, version: (await request(id)).version, quoteId, comment: 'Fine' }, otherOrg)
+  return proc(otherAdmin, 'issue-order', { id: await uuid(), requestId: id, decisionId: (await request(id)).current_decision_id }, otherOrg)
+}
+await sup('ALTER TABLE procurement_counters DISABLE TRIGGER guard_procurement_counter_update')
+await sup('UPDATE procurement_counters SET last_order_number = 9998 WHERE organization_id = $1', [otherOrg])
+await sup('ALTER TABLE procurement_counters ENABLE TRIGGER guard_procurement_counter_update')
+const numbered = []
+for (const title of ['Crates', 'Pallets', 'Ramps']) numbered.push((await order(await approvedInOther(title))).number)
+assert.deepEqual(numbered, ['PO-9999', 'PO-10000', 'PO-10001'], 'PO-9999 is followed by PO-10000 and PO-10001, untruncated')
+assert.equal((await sup('SELECT last_order_number FROM procurement_counters WHERE organization_id = $1', [otherOrg]))[0].last_order_number, 10001)
+done('one purchase order per approved request, from the current approval only; numbers unique per organization, PO-9999 then PO-10000; an open order is a Finance commitment; requests and quotations are not')
 
 // ---- deliveries and payments -------------------------------------------------------------
 const delivery1 = { id: await uuid(), orderId, quantity: 5, date: today, note: 'First batch checked in.' }
@@ -248,6 +265,7 @@ await fails(proc(users.owner, 'delivery', { ...delivery1, date: tomorrow }), '23
 await fails(proc(users.owner, 'delivery', { ...delivery1, quantity: 13 }), '23514', /Only 12 of 12 units remain/)
 assert.equal(await proc(users.owner, 'delivery', delivery1), delivery1.id)
 assert.equal(await proc(users.owner, 'delivery', delivery1), delivery1.id, 'a resent delivery is recorded once')
+assert.equal((await order(orderId)).version, 2, 'a recorded delivery advances the order version once; a resent one does not')
 await fails(proc(users.owner, 'delivery', { ...delivery1, quantity: 6 }), '55000', /different details/)
 await fails(proc(users.owner, 'delivery', { id: await uuid(), orderId, quantity: 8, date: today }), '23514', /Only 7 of 12/)
 // A deposit before the rest is delivered.
@@ -257,6 +275,7 @@ await fails(proc(users.owner, 'payment', { ...deposit, date: tomorrow }), '23514
 await fails(proc(users.owner, 'payment', { ...deposit, amount: 590_001 }), '23514', /outstanding balance of GHS 5,900.00/)
 assert.equal(await proc(users.owner, 'payment', deposit), deposit.id)
 assert.equal(await proc(users.owner, 'payment', deposit), deposit.id, 'a resent payment is recorded once')
+assert.equal((await order(orderId)).version, 3, 'a recorded payment advances the open order version once; a resent one does not')
 await fails(proc(users.owner, 'payment', { ...deposit, amount: 1 }), '55000', /different details/)
 let expenses = await sup("SELECT * FROM finance_expenses WHERE source='purchase_order'")
 assert.equal(expenses.length, 1, 'one expense per supplier payment')
@@ -276,6 +295,7 @@ await fails(finance(users.owner, 'correct-expense', { id: expense.id, version: e
 await fails(proc(users.owner, 'void-payment', { id: deposit.id }), '23514', /reason for voiding/)
 await proc(users.owner, 'void-payment', { id: deposit.id, reason: 'Recorded against the wrong order.' })
 await fails(proc(users.owner, 'void-payment', { id: deposit.id, reason: 'Again' }), '55000', /already voided/)
+assert.equal((await order(orderId)).version, 4, 'a void advances the open order version once')
 ;[expenses[0]] = await sup('SELECT * FROM finance_expenses WHERE id=$1', [expense.id])
 assert.deepEqual([!!expenses[0].voided_at, expenses[0].void_reason], [true, 'Recorded against the wrong order.'], 'the expense is voided with the payment')
 assert.deepEqual((await sup("SELECT action FROM finance_activity WHERE entity_id=$1 ORDER BY created_at", [expense.id])).map((row) => row.action), ['created', 'voided'])
@@ -288,13 +308,15 @@ assert.equal((await order(orderId)).status, 'Open', 'fully paid but not yet full
 await proc(users.owner, 'delivery', { id: await uuid(), orderId, quantity: 7, date: today })
 po = await order(orderId)
 assert.equal(po.status, 'Closed', 'closed when fully delivered and fully paid')
+assert.equal(po.version, 6, 'the delivery that closes the order advances its version once, not twice')
 await fails(proc(users.owner, 'delivery', { id: await uuid(), orderId, quantity: 1, date: today }), '55000', /fully delivered and paid/)
 await fails(proc(users.owner, 'cancel-order', { id: orderId, version: po.version, reason: 'x' }), '55000', /closed order/)
 await proc(users.owner, 'void-delivery', { id: delivery1.id, reason: 'Five units were damaged.' })
 po = await order(orderId)
 assert.equal(po.status, 'Open', 'voiding a delivery reopens a closed order')
+assert.equal(po.version, 7, 'the void that reopens the order advances its version once, not twice')
 await proc(users.owner, 'delivery', { id: await uuid(), orderId, quantity: 5, date: today, note: 'Replacements' })
-assert.equal((await order(orderId)).status, 'Closed')
+assert.deepEqual([(await order(orderId)).status, (await order(orderId)).version], ['Closed', 8])
 assert.deepEqual((await history(orderId)).map((row) => row.action), ['issued', 'closed', 'reopened', 'closed'])
 done('partial deliveries and payments in either order; no overdelivery or overpayment; each payment is one finance expense; voiding reverses it atomically; Finance cannot alter it; orders close and reopen')
 
@@ -315,8 +337,24 @@ assert.deepEqual([lunch.status, lunch.title], ['Pending', 'Shuttle buses (airpor
 await proc(users.admin, 'approve', { id: lunchRequest, version: lunch.version, quoteId: lunchQuote, comment: 'OK again' })
 const lunchOrder = await proc(users.owner, 'issue-order', { id: await uuid(), requestId: lunchRequest, decisionId: (await request(lunchRequest)).current_decision_id })
 assert.equal((await order(lunchOrder)).number, 'PO-0002')
+const lunchIssued = await order(lunchOrder)
 const lunchDeposit = await proc(users.owner, 'payment', { id: await uuid(), orderId: lunchOrder, amount: 150_000, date: today })
+await fails(proc(users.owner, 'cancel-order', { id: lunchOrder, version: lunchIssued.version, reason: 'Prepared before the deposit' }), '55000',
+  /changed since/, 'a cancellation prepared before a payment is refused as stale')
+// Received goods are owed for: an order with a recorded delivery cannot be cancelled.
+const lunchDelivery = await proc(users.owner, 'delivery', { id: await uuid(), orderId: lunchOrder, quantity: 1, date: today })
 let lunchPo = await order(lunchOrder)
+await fails(proc(users.owner, 'cancel-order', { id: lunchOrder, version: lunchPo.version - 1, reason: 'Prepared before the delivery' }), '55000',
+  /changed since/, 'a cancellation prepared before a delivery is refused as stale')
+await fails(proc(users.owner, 'cancel-order', { id: lunchOrder, version: lunchPo.version, reason: 'Event moved' }), '55000',
+  /Deliveries are recorded against this purchase order, so it cannot be cancelled/)
+// The database enforces it at commit, whoever writes the row.
+await fails(sup("UPDATE purchase_orders SET status='Cancelled', cancelled_at=now(), cancelled_by=$2, cancel_reason='Direct', version=version+1 WHERE id=$1",
+  [lunchOrder, users.owner]), '23514', /recorded deliveries cannot be cancelled/)
+// Voiding the delivery (recorded in error) makes cancellation possible again, at the new version.
+await proc(users.owner, 'void-delivery', { id: lunchDelivery, reason: 'Recorded against the wrong order.' })
+await fails(proc(users.owner, 'cancel-order', { id: lunchOrder, version: lunchPo.version, reason: 'Event moved' }), '55000', /changed since/)
+lunchPo = await order(lunchOrder)
 await fails(proc(users.owner, 'cancel-order', { id: lunchOrder, version: lunchPo.version + 1, reason: 'Event moved' }), '55000', /changed since/)
 await fails(proc(users.owner, 'cancel-order', { id: lunchOrder, version: lunchPo.version }), '23514', /reason for cancelling/)
 await proc(users.owner, 'cancel-order', { id: lunchOrder, version: lunchPo.version, reason: 'Supplier cannot meet the date.' })
@@ -340,7 +378,7 @@ assert.deepEqual(Object.values(await sup('SELECT status, cancel_reason FROM proc
 const managerHistory = (await snapshot(users.manager)).activity.filter((row) => row.entity_id === rejectId)
 assert.deepEqual(managerHistory.map((row) => [row.action, row.reason]), [['rejected', 'Use the venue generator.'], ['submitted', null]],
   'a requester sees the decision and comment on their own request')
-done('cancellation and correction with reasons and preserved history; cancelled orders stop commitments but keep paid expenses; rejected and cancelled requests are closed')
+done('cancellation and correction with reasons and preserved history; no cancellation after a recorded delivery or against a stale order; cancelled orders stop commitments but keep paid expenses; rejected and cancelled requests are closed')
 
 // ---- inactive suppliers, archived events, revoked authority, isolation ------------------------
 const vanRequest = await proc(users.owner, 'request', { id: await uuid(), eventId: market, departmentId: marketing, title: 'Vans',
@@ -380,7 +418,10 @@ await fails(proc(users.other, 'cancel-order', { id: vanOrder, version: 1, reason
 await fails(proc(users.owner, 'payment', { id: await uuid(), orderId: otherOrder, amount: 1, date: today }), '42501')
 await fails(snapshot(users.other), '42501')
 const otherView = await snapshot(users.other, otherOrg)
-assert.deepEqual(otherView.orders.map((row) => row.id), [otherOrder], 'organizations never see each other\'s procurement')
+assert.deepEqual(otherView.orders.map((row) => row.id).sort(),
+  (await sup('SELECT id FROM purchase_orders WHERE organization_id = $1', [otherOrg])).map((row) => row.id).sort(),
+  'organizations never see each other\'s procurement')
+assert.ok(otherView.orders.some((row) => row.id === otherOrder) && !otherView.orders.some((row) => row.id === orderId))
 await fails(snapshot(users.lead, otherOrg), '42501')
 done('inactive suppliers block new orders only; archived events are read-only; revoked, demoted, suspended and other-organization actors are refused')
 

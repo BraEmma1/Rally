@@ -171,12 +171,19 @@ existing Finance category.
   requester.
 - `purchase_orders`: issued only from the current approval, and only once per
   request. Each order gets a reference number, unique within the organization
-  (`PO-0001`, `PO-0002`, ...). Numbers are allocated under a row lock in
+  (`PO-0001`, `PO-0002`, ...; at least four digits, so `PO-9999` is followed by
+  `PO-10000`). Numbers are allocated under a row lock in
   `procurement_counters`, so they have no gaps or duplicates.
   - An order is Open, Closed or Cancelled. It closes once fully delivered and
     fully paid, and reopens if a delivery or payment is voided.
-  - Cancelling an Open order needs a reason. Payments already made stay as
-    actual expenses.
+  - Cancelling an Open order needs a reason, and is allowed only while the order
+    has no recorded (unvoided) delivery, because goods or services already
+    received are owed for. This is checked by `change_procurement` and again at
+    commit. Deposits already paid stay as actual expenses. There are no refunds,
+    returns or partial cancellations.
+  - Every recorded or voided delivery or payment advances the order's `version`
+    exactly once, closing or reopening it in the same update. A cancellation
+    prepared against the earlier version is refused as stale.
 - `procurement_deliveries`, `procurement_payments`: partial or complete, in any
   order, so deposits before delivery are allowed. Deferred constraint triggers
   keep the live totals at or below the ordered quantity and the order total, and

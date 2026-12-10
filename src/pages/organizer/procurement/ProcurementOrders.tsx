@@ -118,7 +118,9 @@ function OrderDetail({ data, order, mode, operate, pending }: {
         {mode !== 'payments' && <Link className={linkStyle} to={procurementLink('payments', '', { order: order.id })}>Vendor payments</Link>}
         <Link className={linkStyle} to={financeLink('expenses', order.eventId)}>View event expenses</Link>
       </div>
-      {open && <Button className="mt-4" variant="ghost" onClick={() => setSheet({ kind: 'cancel' })}>Cancel purchase order</Button>}
+      {open && (order.delivered > 0
+        ? <p className="mt-4 text-sm text-gray-600">Deliveries are recorded against this order, so it cannot be cancelled: the supplier is owed for what was received. Void a delivery only if it was recorded in error.</p>
+        : <Button className="mt-4" variant="ghost" onClick={() => setSheet({ kind: 'cancel' })}>Cancel purchase order</Button>)}
     </Section>
     {mode !== 'payments' && <Section title="Delivery history">
       {deliveries.length ? <FinanceTable label="Delivery history" headers={['Date', 'Quantity', 'Recorded by', 'Notes', 'Status']}
@@ -150,7 +152,7 @@ function OrderDetail({ data, order, mode, operate, pending }: {
     {sheet?.kind === 'cancel' && <ReasonSheet title="Cancel purchase order" submitLabel="Cancel purchase order" pending={pending}
       note={'Cancelling ends the order’s outstanding commitment of ' + money(outstandingCommitment(order)) + '. '
         + (order.paid > 0 ? money(order.paid) + ' already paid stays an actual expense; recover any refund outside Rally. ' : '')
-        + 'The order and its history are kept. To buy again, submit a new request.'}
+        + 'Only an order with no recorded delivery can be cancelled. The order and its history are kept. To buy again, submit a new request.'}
       submit={(reason) => operate('cancel-order', { id: order.id, version: order.version, reason })} close={() => setSheet(null)} />}
     {sheet?.kind === 'void-delivery' && <ReasonSheet title="Void delivery" submitLabel="Void delivery" pending={pending}
       note={'The delivery stays in the history, marked voided.' + (order.status === 'Closed' ? ' The order reopens.' : '')}

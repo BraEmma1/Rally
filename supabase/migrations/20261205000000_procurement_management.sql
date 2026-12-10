@@ -17,7 +17,10 @@
 -- Deliveries and payments may be partial, in any order (deposits before delivery
 -- are allowed); their unvoided totals never exceed the ordered quantity and the
 -- order total. An order closes when fully delivered and fully paid, and reopens
--- if a delivery or payment is voided. Orders and requests are cancelled, and
+-- if a delivery or payment is voided. Every recorded or voided delivery or payment
+-- advances the order's version, so changes prepared against its earlier state are
+-- refused as stale. An order can be cancelled only while it has no recorded
+-- delivery (deposits already paid stay actual expenses). Orders and requests are cancelled, and
 -- quotations, deliveries and payments voided, with reasons; nothing is deleted.
 --
 -- B06 Finance integration: an open purchase order's unpaid balance is an
@@ -607,6 +610,9 @@ BEGIN
   END IF;
   IF v_paid > v_order.total_amount THEN
     RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Supplier payments cannot exceed the order total.';
+  END IF;
+  IF v_order.status = 'Cancelled' AND v_delivered > 0 THEN
+    RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'A purchase order with recorded deliveries cannot be cancelled.';
   END IF;
   IF v_order.status <> 'Cancelled' AND (v_order.status = 'Closed') <> (v_delivered = v_order.quantity AND v_paid = v_order.total_amount) THEN
     RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'A purchase order is closed exactly when it is fully delivered and fully paid.';
@@ -1396,7 +1402,8 @@ BEGIN
       INSERT INTO public.purchase_orders(id, organization_id, number, request_id, decision_id, quote_id, supplier_id, event_id,
         department_id, service_category, finance_category, title, quantity, total_amount, delivery_due, terms, issued_by,
         issued_on, updated_by)
-      VALUES (v_id, p_organization_id, 'PO-' || lpad(v_number::text, 4, '0'), v_request_id, v_decision_id, v_quote.id,
+      -- At least four digits (PO-0001), never truncated: PO-9999 is followed by PO-10000.
+      VALUES (v_id, p_organization_id, 'PO-' || lpad(v_number::text, greatest(4, length(v_number::text)), '0'), v_request_id, v_decision_id, v_quote.id,
         v_decision.supplier_id, v_event, v_request.department_id, v_request.service_category,
         CASE v_request.service_category WHEN 'Catering' THEN 'Hospitality' WHEN 'Audiovisual' THEN 'Production'
           WHEN 'Venues' THEN 'Venue' WHEN 'Printing' THEN 'Marketing' WHEN 'Branding' THEN 'Marketing'
@@ -1426,6 +1433,13 @@ BEGIN
     END IF;
     PERFORM public.procurement_check_version(v_payload->'version', v_order.version,
       'This purchase order changed since you opened it. Refresh and try again.');
+    -- Goods or services already received are owed for: cancelling would hide that
+    -- obligation. Only an order with no recorded (unvoided) delivery can be cancelled;
+    -- deposits already paid stay actual expenses.
+    IF EXISTS (SELECT 1 FROM public.procurement_deliveries WHERE order_id = v_order_id AND voided_at IS NULL) THEN
+      RAISE EXCEPTION USING ERRCODE = '55000',
+        MESSAGE = 'Deliveries are recorded against this purchase order, so it cannot be cancelled.';
+    END IF;
     v_reason := public.finance_payload_text(v_payload->'reason', 2000,
       'Enter the reason for cancelling this purchase order (up to 2,000 characters).');
     v_before := to_jsonb(v_order);
@@ -1521,11 +1535,17 @@ BEGIN
     END IF;
     INSERT INTO public.procurement_activity(organization_id, event_id, entity, entity_id, action, actor_id, after)
     VALUES (p_organization_id, v_event, p_action, v_id, 'recorded', v_actor, v_after);
-    IF v_delivered = v_order.quantity AND v_paid = v_order.total_amount THEN
-      v_before := to_jsonb(v_order);
-      UPDATE public.purchase_orders SET status = 'Closed', closed_at = clock_timestamp(), version = version + 1,
-        updated_by = v_actor, updated_at = statement_timestamp()
+    -- Every recorded delivery or payment advances the order's version exactly once
+    -- (closing it in the same update when it is now fully delivered and paid), so a
+    -- change prepared against the order's earlier state, such as a cancellation, is
+    -- refused as stale.
+    v_before := to_jsonb(v_order);
+    UPDATE public.purchase_orders
+      SET status = CASE WHEN v_delivered = v_order.quantity AND v_paid = v_order.total_amount THEN 'Closed' ELSE 'Open' END,
+        closed_at = CASE WHEN v_delivered = v_order.quantity AND v_paid = v_order.total_amount THEN clock_timestamp() END,
+        version = version + 1, updated_by = v_actor, updated_at = statement_timestamp()
       WHERE id = v_order_id RETURNING to_jsonb(purchase_orders.*) INTO v_after;
+    IF v_after->>'status' = 'Closed' THEN
       INSERT INTO public.procurement_activity(organization_id, event_id, entity, entity_id, action, actor_id, before, after)
       VALUES (p_organization_id, v_event, 'order', v_order_id, 'closed', v_actor, v_before, v_after);
     END IF;
@@ -1558,13 +1578,18 @@ BEGIN
       INSERT INTO public.procurement_activity(organization_id, event_id, entity, entity_id, action, actor_id, reason, before, after)
       VALUES (p_organization_id, v_event, 'payment', v_id, 'voided', v_actor, v_reason, v_before, v_after);
     END IF;
-    IF v_order.status = 'Closed' THEN
+    -- A void advances the order's version exactly once too (reopening a closed order in
+    -- the same update). A cancelled order is final and does not change; only a deposit
+    -- paid before cancellation can be voided there.
+    IF v_order.status <> 'Cancelled' THEN
       v_before := to_jsonb(v_order);
       UPDATE public.purchase_orders SET status = 'Open', closed_at = NULL, version = version + 1, updated_by = v_actor,
         updated_at = statement_timestamp()
       WHERE id = v_order_id RETURNING to_jsonb(purchase_orders.*) INTO v_after;
-      INSERT INTO public.procurement_activity(organization_id, event_id, entity, entity_id, action, actor_id, reason, before, after)
-      VALUES (p_organization_id, v_event, 'order', v_order_id, 'reopened', v_actor, v_reason, v_before, v_after);
+      IF v_order.status = 'Closed' THEN
+        INSERT INTO public.procurement_activity(organization_id, event_id, entity, entity_id, action, actor_id, reason, before, after)
+        VALUES (p_organization_id, v_event, 'order', v_order_id, 'reopened', v_actor, v_reason, v_before, v_after);
+      END IF;
     END IF;
     RETURN v_id;
   END CASE;

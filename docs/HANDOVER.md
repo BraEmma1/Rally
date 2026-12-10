@@ -207,3 +207,24 @@ agent has released or acquired the branch and worktree.
 - **Exact next action** — independent review. Applying the migration to
   rally-dev, enabling the flag, merging and starting B08 each need owner
   approval.
+
+## B07 review corrections — 2026-12-10 UTC
+
+- **Agent and handoff state** — Claude Code fixed the three required findings
+  from the independent review of draft PR #115 (at `ea4a3c1`) and released
+  `feat/procurement-management` for review again. No other editor was active.
+- **Completed** — in the unapplied B07 migration:
+  - every recorded or voided delivery or payment advances the purchase order's
+    version exactly once, closing or reopening it in the same update, so a
+    stale cancellation is refused
+  - an order with any unvoided delivery cannot be cancelled; this is checked
+    by `change_procurement` and by the deferred order check at commit, and
+    deposits still stay actual expenses
+  - PO numbers keep at least four digits without truncation (`PO-9999`, then
+    `PO-10000`)
+- **Interface and scope** — the order screen explains why an order with
+  deliveries cannot be cancelled. No refunds, returns or partial cancellation were added. Authorization,
+  approval, Finance, idempotency and history rules are unchanged.
+- **Delivery state** — committed and pushed to draft PR #115. Not merged or
+  deployed. The migration is not applied to any hosted project.
+- **Exact next action** — independent review.
