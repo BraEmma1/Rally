@@ -1,4 +1,4 @@
-import { liveDepartmentsEnabled, liveFinanceEnabled, liveOperationsEnabled } from '@/lib/departmentPreview'
+import { liveDepartmentsEnabled, liveFinanceEnabled, liveOperationsEnabled, liveProcurementEnabled } from '@/lib/departmentPreview'
 import { useEffect, type ReactNode } from 'react'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { useOrganizer } from '@/context/OrganizerContext'
@@ -79,7 +79,8 @@ const tabs = [
   ...(liveOperationsEnabled ? [] : [{ key: 'operations', label: 'Operations' }] as const),
   // With live Finance the event's own Finance tab replaces the sample one.
   ...(liveFinanceEnabled ? [] : [{ key: 'finance', label: 'Finance' }] as const),
-  { key: 'procurement', label: 'Procurement' },
+  // With live Procurement the event's own Procurement tab replaces the sample one.
+  ...(liveProcurementEnabled ? [] : [{ key: 'procurement', label: 'Procurement' }] as const),
   { key: 'logistics', label: 'Logistics' },
   { key: 'analytics', label: 'Analytics' },
 ] as const

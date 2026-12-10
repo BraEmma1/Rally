@@ -61,6 +61,9 @@ const AUTHENTICATED_DEFINER = [
   // B06 (20261204000000): the only finance write path. Authority comes from locked account,
   // membership and event-team rows: owners and admins, or an event's manager submitting a request.
   'change_event_finance(uuid,text,jsonb)',
+  // B07 (20261205000000): the only procurement write path. Authority comes from locked account,
+  // membership and event-team rows: owners and admins, or an event's manager submitting a request.
+  'change_procurement(uuid,text,jsonb)',
   'check_in_event_attendee(uuid,uuid)',
   'connect_with_event_attendee(uuid,uuid,text)',
   'create_direct_conversation(uuid,uuid)',

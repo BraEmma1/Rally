@@ -2,9 +2,12 @@
 // amounts are integer GHS minor units (pesewas). Unit tested in tests/finance-metrics.test.mjs.
 //
 // - Actual expenses: recorded expenses that are not voided (direct and settled requests).
-// - Outstanding commitments: approved requests that are not yet settled. Pending,
-//   rejected and settled requests are not commitments, so a settlement moves an
-//   amount from commitments to actual expenses and never counts it twice.
+// - Outstanding commitments: approved requests that are not yet settled, and the
+//   unpaid balance of open purchase orders (B07). Pending, rejected and settled
+//   requests are not commitments, so a settlement moves an amount from commitments
+//   to actual expenses and never counts it twice. Likewise each supplier payment is
+//   an actual expense and reduces its order's commitment by the same amount;
+//   procurement requests and quotations are never commitments.
 // - Available budget = budget - actual expenses - outstanding commitments.
 // - Budget utilization = (actual expenses + outstanding commitments) / budget.
 // - Revenue counts only records that are not voided.
@@ -28,12 +31,19 @@ export interface FinanceRequestRecord {
   eventId: string; departmentId: string | null; category: FinanceCategory; amount: number; status: RequestStatus
 }
 export interface FinanceRevenueRecord { eventId: string; amount: number; status: 'Expected' | 'Received'; voided: boolean }
+// A purchase order as Finance sees it: `paid` is its unvoided supplier payments,
+// each of which is also one of the expenses.
+export interface FinanceOrderRecord {
+  eventId: string; departmentId: string | null; category: FinanceCategory; total: number; paid: number
+  status: 'Open' | 'Closed' | 'Cancelled'
+}
 
 export interface FinanceRecords {
   budgets: FinanceBudgetRecord[]
   expenses: FinanceExpenseRecord[]
   requests: FinanceRequestRecord[]
   revenue: FinanceRevenueRecord[]
+  orders?: FinanceOrderRecord[]
 }
 
 export interface FinanceTotals {
@@ -79,6 +89,14 @@ export const actualExpenses = <T extends Pick<FinanceExpenseRecord, 'voided'>>(r
 export const outstandingCommitments = <T extends Pick<FinanceRequestRecord, 'status'>>(rows: T[]) =>
   rows.filter((row) => row.status === 'Approved')
 
+// The commitment each open purchase order still carries: its unpaid balance.
+export const orderCommitments = (rows: FinanceOrderRecord[] = []) => rows.filter((row) => row.status === 'Open')
+  .map((row) => ({ eventId: row.eventId, departmentId: row.departmentId, category: row.category, amount: Math.max(row.total - row.paid, 0) }))
+  .filter((row) => row.amount > 0)
+
+// Every outstanding commitment: approved unsettled requests and open orders' unpaid balances.
+const commitmentRows = (records: FinanceRecords) => [...outstandingCommitments(records.requests), ...orderCommitments(records.orders)]
+
 export function financeForEvent<T extends FinanceRecords>(records: T, eventId: string): T {
   if (!eventId) return records
   return {
@@ -87,13 +105,14 @@ export function financeForEvent<T extends FinanceRecords>(records: T, eventId: s
     expenses: records.expenses.filter((row) => row.eventId === eventId),
     requests: records.requests.filter((row) => row.eventId === eventId),
     revenue: records.revenue.filter((row) => row.eventId === eventId),
+    ...(records.orders ? { orders: records.orders.filter((row) => row.eventId === eventId) } : {}),
   }
 }
 
 export function financeTotals(records: FinanceRecords): FinanceTotals {
   const budget = total(records.budgets, (row) => row.total)
   const actual = total(actualExpenses(records.expenses), (row) => row.amount)
-  const commitments = total(outstandingCommitments(records.requests), (row) => row.amount)
+  const commitments = total(commitmentRows(records), (row) => row.amount)
   const revenue = records.revenue.filter((row) => !row.voided)
   const received = total(revenue.filter((row) => row.status === 'Received'), (row) => row.amount)
   const expected = total(revenue.filter((row) => row.status === 'Expected'), (row) => row.amount)
@@ -103,7 +122,7 @@ export function financeTotals(records: FinanceRecords): FinanceTotals {
   const events = new Map<string, { budget: number; spent: number }>()
   const event = (id: string) => events.get(id) ?? events.set(id, { budget: 0, spent: 0 }).get(id)!
   for (const row of records.budgets) event(row.eventId).budget += row.total
-  for (const row of [...actualExpenses(records.expenses), ...outstandingCommitments(records.requests)]) event(row.eventId).spent += row.amount
+  for (const row of [...actualExpenses(records.expenses), ...commitmentRows(records)]) event(row.eventId).spent += row.amount
   const budgeted = new Set(records.budgets.map((row) => row.eventId))
   const over = [...events.values()].filter((row) => row.budget > 0 && row.spent > row.budget)
   return {
@@ -132,7 +151,7 @@ function spendingLines(records: FinanceRecords, key: LineKey, split: (key: strin
   }
   for (const budget of records.budgets) for (const row of budget.allocations) cell(key(row), budget.eventId).allocated += row.amount
   for (const row of actualExpenses(records.expenses)) cell(key(row), row.eventId).actual += row.amount
-  for (const row of outstandingCommitments(records.requests)) cell(key(row), row.eventId).committed += row.amount
+  for (const row of commitmentRows(records)) cell(key(row), row.eventId).committed += row.amount
   return [...lines].map(([id, events]): SpendingLine => {
     const line = { ...split(id), allocated: 0, actual: 0, committed: 0, variance: 0, overspent: false, unbudgeted: false, unbudgetedAmount: 0 }
     for (const row of events.values()) {

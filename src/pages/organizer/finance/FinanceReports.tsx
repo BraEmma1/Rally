@@ -15,6 +15,7 @@ export function metricRecords(data: FinanceWorkspace): FinanceRecords {
     expenses: data.expenses.map((row) => ({ ...row, voided: !!row.voided })),
     requests: data.requests,
     revenue: data.revenue.map((row) => ({ ...row, voided: !!row.voided })),
+    orders: data.purchaseOrders,
   }
 }
 
@@ -71,8 +72,9 @@ export function TotalsMetrics({ totals }: { totals: FinanceTotals }) {
 }
 
 export const formulaNote = 'Available budget is the budget less actual expenses and outstanding commitments. Commitments are approved '
-  + 'expense requests that are not yet settled; pending and rejected requests are not commitments. Utilization is actual expenses '
-  + 'plus commitments as a share of the budget.'
+  + 'expense requests that are not yet settled and the unpaid balance of open purchase orders; pending and rejected requests, '
+  + 'procurement requests and quotations are not commitments. Each supplier payment is an actual expense that reduces its order’s '
+  + 'commitment by the same amount. Utilization is actual expenses plus commitments as a share of the budget.'
 
 export function FinanceOverview({ data, eventId }: SectionProps) {
   if (!data.canManage) return <ManagerOnly />

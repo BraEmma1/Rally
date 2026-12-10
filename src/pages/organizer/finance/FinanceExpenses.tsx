@@ -2,10 +2,12 @@ import { useState, type FormEvent } from 'react'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { Input, Label, Select, Textarea } from '@/components/ui/Input'
+import { Link } from 'react-router-dom'
+import { liveProcurementEnabled, procurementLink } from '@/lib/departmentPreview'
 import { newRecordId, type FinanceWorkspace, type LiveExpense, type LiveRequest } from '@/lib/finance'
 import { amountInput, financeCategories, isValidAmount, money, parseAmount } from '@/lib/financeMetrics'
 import { FinanceTable } from '@/preview/finance/ui'
-import { Empty, rowStyle, Section } from '@/preview/operationsUI'
+import { Empty, linkStyle, rowStyle, Section } from '@/preview/operationsUI'
 import { ActivityTable } from './FinanceReports'
 import {
   businessToday, choices, DepartmentLink, departmentChoices, departmentName, EventLink, eventName, FinanceSheet, FormError, isArchived,
@@ -31,7 +33,8 @@ export function FinanceExpenses({ data, eventId, operate, pending }: SectionProp
 
   return <div className="space-y-5">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <p className="text-sm text-gray-600">Expenses are payments that have been made, in GHS. Settled expense requests appear here automatically.</p>
+      <p className="text-sm text-gray-600">Expenses are payments that have been made, in GHS. Settled expense requests and supplier
+        payments recorded in Procurement appear here automatically.</p>
       {writableEvents(data).length > 0 && <Button onClick={() => setEditing({})}>Record expense</Button>}
     </div>
     <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
@@ -45,6 +48,7 @@ export function FinanceExpenses({ data, eventId, operate, pending }: SectionProp
       </Select>
       <Select aria-label="Expense source filter" value={source} onChange={(event) => setSource(event.target.value)}>
         <option value="">All sources</option><option value="direct">Direct expense</option><option value="request">Settled request</option>
+        <option value="purchase_order">Supplier payment</option>
       </Select>
     </div>
     {voidedCount > 0 && <label className="flex items-center gap-2 text-sm text-gray-700">
@@ -56,11 +60,13 @@ export function FinanceExpenses({ data, eventId, operate, pending }: SectionProp
         headers={['Description', 'Event', 'Department', 'Category', 'Recorded by', 'Paid on', 'Amount', 'Actions']}
         rows={expenses.map((row) => ({ id: row.id, cells: [
           <div className="space-y-1 break-words"><p className={row.voided ? 'text-gray-500 line-through' : undefined}>{row.description}</p>
-            {row.source === 'request' && <Badge variant="success">Settled request</Badge>} <VoidedBadge record={row} />
+            {row.source === 'request' && <Badge variant="success">Settled request</Badge>}
+            {row.source === 'purchase_order' && <Badge variant="primary">Supplier payment</Badge>} <VoidedBadge record={row} />
             {row.voided && <p className="text-xs text-gray-600">Voided by {personName(data, row.voided.by)}: {row.voided.reason}</p>}</div>,
           <EventLink data={data} id={row.eventId} />, <DepartmentLink data={data} id={row.departmentId} />, row.category,
           personName(data, row.recordedBy), row.paidOn, money(row.amount),
-          !row.voided && !isArchived(data, row.eventId) && <div className="flex flex-wrap gap-2">
+          row.source === 'purchase_order' ? <PurchaseOrderLink data={data} expense={row} />
+            : !row.voided && !isArchived(data, row.eventId) && <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="secondary" aria-label={'Correct expense ' + row.description} onClick={() => setEditing({ expense: row })}>Correct</Button>
             <Button size="sm" variant="ghost" aria-label={'Void expense ' + row.description} onClick={() => setEditing({ expense: row, voiding: true })}>Void</Button>
           </div>,
@@ -75,6 +81,15 @@ export function FinanceExpenses({ data, eventId, operate, pending }: SectionProp
       : <CostEditor data={data} eventId={eventId} operate={operate} pending={pending} mode="expense" expense={editing.expense}
         close={() => setEditing(null)} />)}
   </div>
+}
+
+// A supplier payment's expense is corrected or reversed only by voiding the payment
+// in Procurement, which voids this expense in the same transaction.
+function PurchaseOrderLink({ data, expense }: { data: FinanceWorkspace; expense: LiveExpense }) {
+  const order = data.purchaseOrders.find((row) => row.id === expense.purchaseOrderId)
+  if (!liveProcurementEnabled || !order) return <span className="text-xs text-gray-600">Recorded in Procurement</span>
+  return <Link className={linkStyle + ' text-sm'} aria-label={'View supplier payments for ' + order.number}
+    to={procurementLink('payments', order.eventId, { order: order.id })}>{order.number} payments</Link>
 }
 
 const statusFilters = ['Pending', 'Approved', 'Rejected', 'Settled'] as const

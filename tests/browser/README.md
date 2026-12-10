@@ -96,6 +96,43 @@ confirmed as the new attempt.
 `node tests/browser/live-finance.cjs --production` builds the app with the flag
 on and off and checks the live route, navigation, event tab and bundled RPC.
 
+For B07 Procurement, run `node tests/browser/live-procurement.cjs`. It starts its
+own Vite server with `VITE_RALLY_LIVE_DEPARTMENTS=1`, `VITE_RALLY_LIVE_FINANCE=1`
+and `VITE_RALLY_LIVE_PROCUREMENT=1`. It covers the owner's flows with their exact
+payloads (no actor fields):
+
+- the overview and its seven sections
+- suppliers: validation, an idempotent creation id, deactivation with a reason
+  and kept history
+- the quotation comparison and selection
+- approval, which sends the request version, the selected quotation and the
+  comment, with no self-review offered
+- issuing a purchase order
+- a partial delivery and a deposit before delivery, with overdelivery and
+  overpayment refused before sending
+- voiding a payment and cancelling an order, both with reasons; an order with
+  a recorded delivery offers no cancellation and says why
+
+It then checks that an issued order becomes a Finance commitment, and that each
+supplier payment shows in Finance as one expense, which can only be changed in
+Procurement. It also covers:
+
+- the event Procurement tab, including an archived event (read-only)
+- an event manager's restricted view: own requests only, no pricing, no
+  supplier or order data
+- a lost payment response, confirmed from reloaded records while the write lock
+  is held
+- a retry with the same id
+- reconciliation that never confirms different details stored under the same id
+- a failed load with Retry, and a refused write
+- empty states, sample isolation and the phone layout
+
+It reads Procurement and Finance only through `get_procurement_snapshot` and
+`get_finance_snapshot`, so a direct table read fails the suite.
+`node tests/browser/live-procurement.cjs --production` builds the app with the
+flag on and off. With the flag off, it checks that there is no Procurement route,
+link, tab, read or RPC.
+
 From the feature worktree, install the locked dependencies with `npm ci`.
 Run `node tests/browser/departments-preview.cjs --review` to open the guarded
 organizer workspace in a local Chrome window with a synthetic sign-in. Use
