@@ -79,3 +79,37 @@ agent has released or acquired the branch and worktree.
 - **Exact next action** — independently review the draft PR. Then, with owner
   approval, enable the four live flags in the development deployment and
   verify Event Operations as an owner, an admin and an assigned event manager.
+
+## B06 Finance Management backend — 2026-12-10 UTC
+
+- **Agent and handoff state** — Claude Code implemented B06 and released the
+  branch for independent review. No other editor was active on it.
+- **Branch and base** — `feat/finance-management` from `development` at
+  `916e24c` (B05 merged as #113). No earlier B06 branch or PR existed locally
+  or on GitHub; the only earlier Finance work is the sample module (#104).
+  Verify the current HEAD with Git.
+- **Worktree** — primary checkout. `.impeccable/config.json`,
+  `design-reference/` and `docs/test-data/` predate this task, belong to the
+  owner and stay uncommitted.
+- **Completed** — migration `20261204000000_finance_management.sql` (budgets,
+  allocations, expense requests and decisions, expenses and settlements,
+  revenue, append-only history) with RLS reads and one write RPC,
+  `change_event_finance`. The six Finance screens and the event Finance tab
+  read live records behind `VITE_RALLY_LIVE_FINANCE`, which also requires
+  `VITE_RALLY_LIVE_DEPARTMENTS`. Sample Finance moves to
+  `/organizer/sample-finance` when the flag is on. B07 Procurement was not
+  started.
+- **Verification** — unit tests, TypeScript, builds with the flag on and off,
+  28 PGlite SQL suites (11 B06 groups), the B03, B04 and B06 native PostgreSQL
+  race suites, `tests/browser/live-finance.cjs` in dev and `--production`
+  modes, the `departments-preview.cjs` modes and the full browser suite (see
+  the PR for results and known pre-existing failures). Hosted behavior is
+  unverified.
+- **Delivery state** — implementation committed and pushed in a draft PR to
+  `development`. Not merged or deployed. The migration is not applied to any
+  hosted project.
+- **Exact next action** — independently review the draft PR. Then, with owner
+  approval, apply the B06 migration to rally-dev, enable
+  `VITE_RALLY_LIVE_FINANCE` with `VITE_RALLY_LIVE_DEPARTMENTS` in the
+  development deployment, and verify Finance as an owner, a second admin and an
+  assigned event manager.

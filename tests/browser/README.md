@@ -74,6 +74,17 @@ switching, a failed load and sample isolation. Use
 same loopback Supabase settings. A build with `VITE_RALLY_LIVE_OPERATIONS=1`
 and the B01–B04 flags disabled must still pass `--production`.
 
+For B06 Finance, run `node tests/browser/live-finance.cjs`. It starts its own
+Vite server with `VITE_RALLY_LIVE_DEPARTMENTS=1` and `VITE_RALLY_LIVE_FINANCE=1`
+and covers the owner's budget, expense (record, correct, void), request (no
+self-review, approve, settle) and revenue (add, receive) flows with their exact
+payloads (no actor fields), the totals afterwards, reports and history, the
+event Finance tab (including an archived event), an event manager's restricted
+view (no reads of budgets, expenses or revenue), a failed load with Retry, a
+refused write, empty states, sample isolation and the 320px layout.
+`node tests/browser/live-finance.cjs --production` builds the app with the flag
+on and off and checks the live route, navigation, event tab and bundled RPC.
+
 From the feature worktree, install the locked dependencies with `npm ci`.
 Run `node tests/browser/departments-preview.cjs --review` to open the guarded
 organizer workspace in a local Chrome window with a synthetic sign-in. Use

@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
-import { demoEntryEnabled, demoPath, departmentPreviewEnabled, departmentsPath, liveApprovalsEnabled, liveDepartmentsEnabled, liveOperationsEnabled, liveTasksEnabled, operationsPath, sampleDepartmentsPath, unifiedOrganizerEnabled } from '@/lib/departmentPreview'
+import { demoEntryEnabled, demoPath, departmentPreviewEnabled, departmentsPath, financePath, liveApprovalsEnabled, liveDepartmentsEnabled, liveFinanceEnabled, liveOperationsEnabled, liveTasksEnabled, operationsPath, sampleDepartmentsPath, unifiedOrganizerEnabled } from '@/lib/departmentPreview'
 import {
   OrganizerProvider,
   useOrganizer,
@@ -222,6 +222,8 @@ const UnifiedEventDetail = unifiedOrganizerEnabled
 const LiveDepartmentsPage = liveDepartmentsEnabled ? lazy(() => import('@/pages/organizer/DepartmentsPage')) : null
 const LiveTasksPage = liveTasksEnabled ? lazy(() => import('@/pages/organizer/LiveTasksPage')) : null
 const LiveOperationsPage = liveOperationsEnabled ? lazy(() => import('@/pages/organizer/operations/OperationsOverviewPage')) : null
+// B06 live Finance. Out of the bundle unless its flag is enabled.
+const LiveFinancePage = liveFinanceEnabled ? lazy(() => import('@/pages/organizer/finance/LiveFinancePage')) : null
 
 const DepartmentPreviewPage = departmentPreviewEnabled
   ? lazy(() => import('@/preview/departments/DepartmentPage'))
@@ -370,7 +372,7 @@ export default function App() {
           [liveOperationsEnabled ? 'sample-operations' : 'operations', 'operations'], [liveTasksEnabled ? 'sample-tasks/:taskId?' : 'tasks/:taskId?', 'tasks'],
           [liveTasksEnabled ? 'sample-my-tasks/:personalTaskId?' : 'my-tasks/:personalTaskId?', 'mine'],
           [liveApprovalsEnabled ? 'sample-approvals/:submissionId?' : 'approvals/:submissionId?', 'approvals'], ['events/sample/:sampleEventId', 'eventScenario'],
-          ['finance/:financeSection?', 'finance'], ['procurement/:procurementSection?', 'procurement'],
+          [liveFinanceEnabled ? 'sample-finance/:financeSection?' : 'finance/:financeSection?', 'finance'], ['procurement/:procurementSection?', 'procurement'],
           ['logistics/:logisticsSection?', 'logistics'], ['analytics/:analyticsSection?', 'analytics'],
           [sampleDepartmentsPath.slice('/organizer/'.length) + '/:departmentId?', 'departments'],
         ] as const).map(([path, module]) => (
@@ -393,6 +395,8 @@ export default function App() {
           element={<Suspense fallback={<Spinner size="lg" />}><LiveTasksPage approvals /></Suspense>} />}
         {LiveOperationsPage && <Route path={operationsPath}
           element={<Suspense fallback={<Spinner size="lg" />}><LiveOperationsPage /></Suspense>} />}
+        {LiveFinancePage && <Route path={financePath + '/:financeSection?'}
+          element={<Suspense fallback={<Spinner size="lg" />}><LiveFinancePage /></Suspense>} />}
         <Route path="/organizer/settings" element={<OrganizationSettingsPage />} />
       </Route>
 

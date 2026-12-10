@@ -21,7 +21,7 @@ import { WorkspaceOptions, useWorkspaceSwitcher } from '@/components/workspace/W
 import { cn } from '@/lib/utils'
 import { departmentPreviewEnabled, departmentsPath, liveDepartmentsEnabled, liveTasksEnabled, unifiedOrganizerEnabled } from '@/lib/departmentPreview'
 
-import { operationsNav, liveTaskNavItems } from '@/lib/operationsNav'
+import { operationsNav, liveFinanceNavItems, liveTaskNavItems } from '@/lib/operationsNav'
 
 interface DrawerItem {
   to: string
@@ -87,6 +87,7 @@ export default function OrganizerMobileDrawer({
     { to: '/organizer/team', label: 'Team', icon: Users },
     ...((departmentPreviewEnabled || liveDepartmentsEnabled) ? [{ to: departmentsPath, label: 'Departments', icon: Layers3 }] : []),
     ...(liveTasksEnabled ? liveTaskNavItems : []),
+    ...liveFinanceNavItems,
     { to: '/organizer/invitations', label: 'Invitations', icon: Mail },
   ]
 

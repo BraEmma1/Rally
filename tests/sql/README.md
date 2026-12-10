@@ -24,6 +24,8 @@ No Supabase project is contacted and nothing is written anywhere but memory.
 | File | Covers |
 | --- | --- |
 | department-management.test.mjs | B01 department lifecycle, normalized names, organization and event scope, memberships, leadership, grants, archive and restore, and safe cleanup |
+| `finance-management.test.mjs` | B06 finance (migration `20261204000000`): budgets and allocations within the budget, amount and date limits, direct expenses, requests limited to managed events and linked departments, approval and rejection with comments, no self-review or second decision, settlement once with no double counting, calculations from stored rows, corrections and voids with reasons and history, revenue receipt, direct writes, deletes and history edits refused, organization isolation, archived events, revoked, demoted and suspended actors, grants |
+| `finance-management-concurrency.pg.mjs` | B06 on a **real PostgreSQL server** with two sessions (not run by CI; same requirements as `package-link-concurrency.pg.mjs`): see the B06 note below |
 | `event-registration.test.mjs` | Registration form validation, capacity and waitlist order, automatic promotion (cancel, delete, capacity change), cancellation keeps a record, direct INSERT/DELETE blocked, privacy of waitlisted / cancelled rows, organizer-only form and answers, grants |
 | `event-team-hardening.test.mjs` | `event_team` is written only through the assignment RPCs (migration `20261028000000`): direct INSERT / UPDATE / DELETE refused (archived events, owners/admins, forged `assigned_by`, cross-organization), the RPCs and reads still work, final policies and privileges, RPC security model |
 | `event-manager-assignment.test.mjs` | assign / unassign / list event managers: who may call them, what they refuse (archived, owner/admin, non-member, other organization), what assignment grants a manager, stale assignments, grants |
@@ -61,6 +63,13 @@ department removal and task editing in both orders.
 The B04 suite, `node tests/sql/task-submissions-concurrency.pg.mjs`, uses the same
 local PostgreSQL setup. It exercises duplicate submissions, competing reviews,
 review access revocation, and assignee removal while review is pending.
+
+The B06 suite, `node tests/sql/finance-management-concurrency.pg.mjs`, uses the
+same local PostgreSQL setup. It races two reviews in both orders, two
+settlements, a void against a settlement, a correction against a void, role
+demotion, suspension, event archiving, manager unassignment and department
+unlinking against finance writes, requester removal during review, and two
+first budgets and two budget edits (lost-update protection).
 
 `partnership-invitation-concurrency.pg.mjs` starts its own disposable PostgreSQL
 17 server on loopback. It does not accept a database URL. The test replays all

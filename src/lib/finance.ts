@@ -1,0 +1,261 @@
+import { eventListScope } from './eventAccess'
+import { eventLifecycle, listOrganizationEvents, type EventLifecycle } from './events'
+import type { FinanceCategory, RequestStatus, RevenueSource } from './financeMetrics'
+import { listMembers } from './organizer'
+import { supabase, type OrgRole } from './supabase'
+
+// B06 live Finance. Reads go through the caller's RLS:
+// - owners and admins read the organization's budgets, expenses, requests, revenue and history;
+// - everyone else (event managers) reads only their own expense requests and their history.
+// Every write is one call to change_event_finance(); the database derives the actor
+// from the session and decides authority.
+
+export interface FinanceEvent { id: string; name: string; lifecycle: EventLifecycle; archived: boolean }
+export interface FinanceDepartment { id: string; name: string; archived: boolean }
+export interface Voided { at: string; by: string; reason: string }
+
+export interface LiveBudget {
+  eventId: string
+  total: number
+  version: number
+  updatedBy: string
+  updatedAt: string
+  allocations: { departmentId: string; category: FinanceCategory; amount: number }[]
+}
+export interface LiveExpense {
+  id: string
+  eventId: string
+  departmentId: string | null
+  category: FinanceCategory
+  description: string
+  amount: number
+  paidOn: string
+  source: 'direct' | 'request'
+  requestId: string | null
+  recordedBy: string
+  version: number
+  voided: Voided | null
+}
+export interface LiveRequest {
+  id: string
+  eventId: string
+  departmentId: string | null
+  category: FinanceCategory
+  description: string
+  amount: number
+  status: RequestStatus
+  requestedBy: string
+  requestedAt: string
+  reviewedBy: string | null
+  reviewedAt: string | null
+  comment: string | null
+}
+export interface LiveRevenue {
+  id: string
+  eventId: string
+  departmentId: string | null
+  source: RevenueSource
+  description: string
+  amount: number
+  status: 'Expected' | 'Received'
+  expectedOn: string
+  receivedOn: string | null
+  receivedBy: string | null
+  recordedBy: string
+  version: number
+  voided: Voided | null
+}
+export interface FinanceActivity {
+  id: string
+  eventId: string
+  entity: 'budget' | 'expense' | 'request' | 'revenue'
+  entityId: string
+  action: string
+  actorId: string
+  reason: string | null
+  at: string
+  before: Record<string, unknown> | null
+  after: Record<string, unknown> | null
+}
+
+export interface FinanceWorkspace {
+  organizationId: string
+  personId: string
+  // Owners and administrators manage organization finances; nobody else reads them.
+  canManage: boolean
+  events: FinanceEvent[]
+  departments: FinanceDepartment[]
+  // department id -> event ids it is assigned to (only links the caller may read).
+  departmentEvents: Record<string, string[]>
+  people: Record<string, string>
+  budgets: LiveBudget[]
+  expenses: LiveExpense[]
+  requests: LiveRequest[]
+  revenue: LiveRevenue[]
+  activity: FinanceActivity[]
+}
+
+export class FinanceAccessError extends Error {}
+
+type DbError = { code?: string; message: string }
+
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
+const pageSize = 500
+export const activityLimit = 200
+
+export function isFinanceManager(role: OrgRole | null | undefined) {
+  return role === 'owner' || role === 'admin'
+}
+
+function readError(error: DbError) {
+  if (error.code === '42501') return new FinanceAccessError('You do not have permission to view these financial records.')
+  return new Error('Could not load financial records. Check that Finance is available, then try again.')
+}
+
+export function financeWriteError(error: DbError) {
+  if (error.code === '42501') {
+    return new FinanceAccessError(error.message === 'You cannot review your own expense request.'
+      ? error.message : 'You do not have permission for this financial operation. Your access may have changed; refresh and try again.')
+  }
+  if (['23514', '55000', '22023', 'P0002'].includes(error.code ?? '')) return new Error(error.message)
+  if (error.code === '23505') return new Error('This record was already saved. Refresh to see it.')
+  if (error.code === '23503') return new Error('A selected event, department or request is no longer available.')
+  return new Error('Could not save the financial record. Try again.')
+}
+
+async function readAll<T>(read: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: DbError | null }>) {
+  const rows: T[] = []
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await read(from, from + pageSize - 1)
+    if (error) throw readError(error)
+    rows.push(...(data ?? []))
+    if (!data || data.length < pageSize) return rows
+  }
+}
+
+type BudgetRow = { event_id: string; total_amount: number; version: number; updated_by: string; updated_at: string }
+type AllocationRow = { event_id: string; department_id: string; category: FinanceCategory; amount: number }
+type ExpenseRow = {
+  id: string; event_id: string; department_id: string | null; category: FinanceCategory; description: string; amount: number
+  paid_on: string; source: 'direct' | 'request'; request_id: string | null; recorded_by: string; version: number
+  voided_at: string | null; voided_by: string | null; void_reason: string | null
+}
+type RequestRow = {
+  id: string; event_id: string; department_id: string | null; category: FinanceCategory; description: string; amount: number
+  status: RequestStatus; requested_by: string; requested_at: string; reviewed_by: string | null; reviewed_at: string | null
+  review_comment: string | null
+}
+type RevenueRow = {
+  id: string; event_id: string; department_id: string | null; source: RevenueSource; description: string; amount: number
+  status: 'Expected' | 'Received'; expected_on: string; received_on: string | null; received_by: string | null
+  recorded_by: string; version: number; voided_at: string | null; voided_by: string | null; void_reason: string | null
+}
+type ActivityRow = {
+  id: string; event_id: string; entity: FinanceActivity['entity']; entity_id: string; action: string; actor_id: string
+  reason: string | null; created_at: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null
+}
+
+const voided = (row: { voided_at: string | null; voided_by: string | null; void_reason: string | null }): Voided | null =>
+  row.voided_at ? { at: row.voided_at, by: row.voided_by ?? '', reason: row.void_reason ?? '' } : null
+
+export async function loadFinance(organizationId: string, role: OrgRole, personId: string): Promise<FinanceWorkspace> {
+  if (!uuid.test(organizationId) || !uuid.test(personId)) throw new FinanceAccessError('The selected workspace is unavailable.')
+  const canManage = isFinanceManager(role)
+  // Every read names the organization; RLS still decides what comes back.
+  const select = (table: string, columns: string) => // The column list is a runtime string; each read names its row type.
+    supabase.from(table).select(columns as '*').eq('organization_id', organizationId)
+
+  const [events, members, departments, links, requests] = await Promise.all([
+    listOrganizationEvents(organizationId, eventListScope(role)),
+    listMembers(organizationId),
+    readAll<{ id: string; name: string; archived_at: string | null }>((from, to) =>
+      select('organization_departments', 'id,name,archived_at').order('name').order('id').range(from, to)),
+    readAll<{ department_id: string; event_id: string }>((from, to) =>
+      select('organization_department_events', 'department_id,event_id')
+        .order('department_id').order('event_id').range(from, to)),
+    readAll<RequestRow>((from, to) => {
+      let query = select('finance_expense_requests', 'id,event_id,department_id,category,description,amount,status,requested_by,requested_at,reviewed_by,reviewed_at,review_comment')
+      if (!canManage) query = query.eq('requested_by', personId)
+      return query.order('requested_at', { ascending: false }).order('id').range(from, to)
+    }),
+  ])
+  if (events.error) throw new Error(events.error)
+
+  const [budgets, allocations, expenses, revenue, activity] = canManage ? await Promise.all([
+    readAll<BudgetRow>((from, to) => select('event_budgets', 'event_id,total_amount,version,updated_by,updated_at').order('event_id').range(from, to)),
+    readAll<AllocationRow>((from, to) => select('event_budget_allocations', 'event_id,department_id,category,amount').order('event_id').order('department_id').order('category').range(from, to)),
+    readAll<ExpenseRow>((from, to) => select('finance_expenses', 'id,event_id,department_id,category,description,amount,paid_on,source,request_id,recorded_by,version,voided_at,voided_by,void_reason')
+      .order('paid_on', { ascending: false }).order('id').range(from, to)),
+    readAll<RevenueRow>((from, to) => select('finance_revenue', 'id,event_id,department_id,source,description,amount,status,expected_on,received_on,received_by,recorded_by,version,voided_at,voided_by,void_reason')
+      .order('expected_on', { ascending: false }).order('id').range(from, to)),
+    select('finance_activity', 'id,event_id,entity,entity_id,action,actor_id,reason,created_at,before,after')
+      .order('created_at', { ascending: false }).order('id').limit(activityLimit)
+      .then(({ data, error }) => { if (error) throw readError(error); return (data ?? []) as ActivityRow[] }),
+  ]) : [[], [], [], [], await readRequestActivity(organizationId, requests.map((row) => row.id))]
+
+  const departmentEvents: Record<string, string[]> = {}
+  for (const link of links) (departmentEvents[link.department_id] ??= []).push(link.event_id)
+  const people: Record<string, string> = {}
+  for (const member of members.data) people[member.user_id] = member.full_name || 'Organization member'
+
+  return {
+    organizationId, personId, canManage, departmentEvents, people,
+    events: events.data.map((event) => ({
+      id: event.id, name: event.name, lifecycle: eventLifecycle(event), archived: !!event.archived_at,
+    })),
+    departments: departments.map((row) => ({ id: row.id, name: row.name, archived: !!row.archived_at })),
+    budgets: budgets.map((row) => ({
+      eventId: row.event_id, total: Number(row.total_amount), version: row.version, updatedBy: row.updated_by, updatedAt: row.updated_at,
+      allocations: allocations.filter((item) => item.event_id === row.event_id).map((item) => ({
+        departmentId: item.department_id, category: item.category, amount: Number(item.amount),
+      })),
+    })),
+    expenses: expenses.map((row) => ({
+      id: row.id, eventId: row.event_id, departmentId: row.department_id, category: row.category, description: row.description,
+      amount: Number(row.amount), paidOn: row.paid_on, source: row.source, requestId: row.request_id, recordedBy: row.recorded_by,
+      version: row.version, voided: voided(row),
+    })),
+    requests: requests.map((row) => ({
+      id: row.id, eventId: row.event_id, departmentId: row.department_id, category: row.category, description: row.description,
+      amount: Number(row.amount), status: row.status, requestedBy: row.requested_by, requestedAt: row.requested_at,
+      reviewedBy: row.reviewed_by, reviewedAt: row.reviewed_at, comment: row.review_comment,
+    })),
+    revenue: revenue.map((row) => ({
+      id: row.id, eventId: row.event_id, departmentId: row.department_id, source: row.source, description: row.description,
+      amount: Number(row.amount), status: row.status, expectedOn: row.expected_on, receivedOn: row.received_on,
+      receivedBy: row.received_by, recordedBy: row.recorded_by, version: row.version, voided: voided(row),
+    })),
+    activity: activity.map((row) => ({
+      id: row.id, eventId: row.event_id, entity: row.entity, entityId: row.entity_id, action: row.action, actorId: row.actor_id,
+      reason: row.reason, at: row.created_at, before: row.before, after: row.after,
+    })),
+  }
+}
+
+// History for the caller's own requests, in chunks small enough for a URL.
+async function readRequestActivity(organizationId: string, ids: string[]) {
+  const rows: ActivityRow[] = []
+  for (let index = 0; index < ids.length; index += 100) {
+    const chunk = ids.slice(index, index + 100)
+    rows.push(...await readAll<ActivityRow>((from, to) => supabase.from('finance_activity')
+      .select('id,event_id,entity,entity_id,action,actor_id,reason,created_at,before,after')
+      .eq('organization_id', organizationId).eq('entity', 'request').in('entity_id', chunk)
+      .order('created_at', { ascending: false }).order('id').range(from, to)))
+  }
+  return rows.sort((a, b) => b.created_at.localeCompare(a.created_at))
+}
+
+export type FinanceAction =
+  | 'budget' | 'expense' | 'correct-expense' | 'void-expense' | 'request' | 'approve' | 'reject' | 'settle'
+  | 'revenue' | 'correct-revenue' | 'receive-revenue' | 'void-revenue'
+
+export async function changeFinance(organizationId: string, action: FinanceAction, payload: Record<string, unknown>) {
+  if (!uuid.test(organizationId)) throw new FinanceAccessError('The selected workspace is unavailable.')
+  const { data, error } = await supabase.rpc('change_event_finance', {
+    p_organization_id: organizationId, p_action: action, p_payload: payload,
+  })
+  if (error) throw financeWriteError(error)
+  return data as string
+}
+
+export const newRecordId = () => crypto.randomUUID()
