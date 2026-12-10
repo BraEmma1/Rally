@@ -75,6 +75,12 @@ Enable `VITE_RALLY_LIVE_APPROVALS` only after applying and verifying B04 in the
 intended environment, with `VITE_RALLY_LIVE_TASKS=1`. Standalone demo approvals
 remain isolated.
 
+B05 Event Operations adds no migration. It reads the B01–B04 tables through
+their existing RLS and the existing `event_team_list` and
+`organization_member_directory` RPCs. Enable `VITE_RALLY_LIVE_OPERATIONS` only
+with `VITE_RALLY_LIVE_DEPARTMENTS`, `VITE_RALLY_LIVE_TASKS` and
+`VITE_RALLY_LIVE_APPROVALS` enabled in an environment where B01–B04 are applied.
+
 ## Why the numbering diverged
 
 The early history was renumbered in the repository into a tidy ladder

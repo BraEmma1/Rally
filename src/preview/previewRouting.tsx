@@ -1,5 +1,5 @@
 import { Link, useMatch, useNavigate, type LinkProps } from 'react-router-dom'
-import { demoPath, departmentsPath, liveApprovalsEnabled, liveDepartmentsEnabled, liveTasksEnabled, sampleDepartmentsPath } from '@/lib/departmentPreview'
+import { demoPath, departmentsPath, liveApprovalsEnabled, liveDepartmentsEnabled, liveOperationsEnabled, liveTasksEnabled, sampleDepartmentsPath } from '@/lib/departmentPreview'
 import { useDepartmentPreview } from './departments/DepartmentScope'
 
 export function useIsolatedDemo() {
@@ -18,13 +18,16 @@ function useSamplePreviewPath() {
     if (liveApprovalsEnabled && liveApprovalRoute) return to
     if (liveTasksEnabled && context?.unified) to = to.replace(/^\/organizer\/(tasks|my-tasks)(?=\/|$)/, '/organizer/sample-$1')
     if (liveApprovalsEnabled && context?.unified) to = to.replace(/^\/organizer\/approvals(?=\/|$)/, '/organizer/sample-approvals')
+    if (liveOperationsEnabled && context?.unified) to = to.replace(/^\/organizer\/operations(?=\/|$)/, '/organizer/sample-operations')
     if (liveDepartmentsEnabled && (to === departmentsPath || to.startsWith(departmentsPath + '/'))) {
       return sampleDepartmentsPath + to.slice(departmentsPath.length)
     }
     if (!context?.unified) return to
     if (to === '/organizer/team') return liveDepartmentsEnabled ? to + '/sample' : to + '?view=sample'
     if (to.startsWith('/organizer/team/')) return to.replace('/organizer/team/', '/organizer/team/sample/')
-    const target = /^\/organizer\/events\/sample\/([^?/#]+)(\?.*)?$/.exec(to)
+    // With live Event Operations, a real event's Operations tab holds only its
+    // own records, so sample event links stay on the sample scenario route.
+    const target = liveOperationsEnabled ? null : /^\/organizer\/events\/sample\/([^?/#]+)(\?.*)?$/.exec(to)
     if (target && context.state.status === 'ready') {
       for (const [eventId, sampleId] of context.state.bindings) {
         if (sampleId !== target[1]) continue

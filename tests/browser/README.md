@@ -63,6 +63,17 @@ Use `--live-approvals-production` against a local production build with both
 `VITE_RALLY_LIVE_APPROVALS=1` and `VITE_RALLY_LIVE_TASKS=1`, using the same
 loopback Supabase settings.
 
+For B05 Event Operations, run
+`node tests/browser/departments-preview.cjs --live-operations`. It covers the
+dashboard summary, Operations Overview, the event Operations tab (assigned,
+empty and archived events), an event manager's restricted view, organization
+switching, a failed load and sample isolation. Use
+`--live-operations-production` against a local production build with
+`VITE_RALLY_LIVE_DEPARTMENTS=1`, `VITE_RALLY_LIVE_TASKS=1`,
+`VITE_RALLY_LIVE_APPROVALS=1` and `VITE_RALLY_LIVE_OPERATIONS=1`, using the
+same loopback Supabase settings. A build with `VITE_RALLY_LIVE_OPERATIONS=1`
+and the B01–B04 flags disabled must still pass `--production`.
+
 From the feature worktree, install the locked dependencies with `npm ci`.
 Run `node tests/browser/departments-preview.cjs --review` to open the guarded
 organizer workspace in a local Chrome window with a synthetic sign-in. Use

@@ -1,4 +1,4 @@
-import { liveDepartmentsEnabled } from '@/lib/departmentPreview'
+import { liveDepartmentsEnabled, liveOperationsEnabled } from '@/lib/departmentPreview'
 import { useEffect, type ReactNode } from 'react'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { useOrganizer } from '@/context/OrganizerContext'
@@ -43,9 +43,10 @@ export function UnifiedModule({ module }: { module: keyof typeof modules }) {
 export function UnifiedDashboard() {
   const context = useDepartmentPreview()
   const data = context?.state.status === 'ready' ? context.state.data : undefined
+  // Live Operations replaces the sample summary; the two never share a dashboard.
   return <div className="space-y-6">
     <OrganizerDashboardPage />
-    {data && <Section title="Sample operations summary">
+    {data && !liveOperationsEnabled && <Section title="Sample operations summary">
       <SampleWorkspaceControls />
       <Metrics items={[
         { label: 'Operations overview', value: data.departments.filter((item) => item.status === 'active').length + ' active departments', to: '/organizer/operations' },
@@ -72,8 +73,10 @@ export function UnifiedTeam() {
   </div>
 }
 
+// With live Event Operations the event page's own Operations tab replaces the
+// sample one, and no sample scenario is bound to the real event for it.
 const tabs = [
-  { key: 'operations', label: 'Operations' },
+  ...(liveOperationsEnabled ? [] : [{ key: 'operations', label: 'Operations' }] as const),
   { key: 'finance', label: 'Finance' },
   { key: 'procurement', label: 'Procurement' },
   { key: 'logistics', label: 'Logistics' },

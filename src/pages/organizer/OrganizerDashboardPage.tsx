@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   AlertCircle,
@@ -33,6 +33,7 @@ import {
   listOrganizationEvents,
   type EventLifecycle,
 } from '@/lib/events'
+import { liveOperationsEnabled } from '@/lib/departmentPreview'
 import {
   ORG_ROLE_LABELS,
   type OrganizationInvitation,
@@ -215,6 +216,11 @@ function SummaryCard({
     </div>
   )
 }
+
+// B05: live department, task and approval metrics. Out of the bundle unless enabled.
+const OperationsSummary = liveOperationsEnabled
+  ? lazy(() => import('@/pages/organizer/operations/OperationsOverviewPage').then((module) => ({ default: module.OperationsSummary })))
+  : null
 
 export default function OrganizerDashboardPage() {
   const { organization, role, loading: orgLoading, error: orgError, refresh } = useOrganizer()
@@ -433,6 +439,12 @@ export default function OrganizerDashboardPage() {
               />
             </div>
           </section>
+
+          {OperationsSummary && (
+            <Suspense fallback={<LoadingState message="Loading operations summary…" />}>
+              <OperationsSummary />
+            </Suspense>
+          )}
 
           {!eventsLoading && attention.length > 0 && (
             <section aria-labelledby="attention-heading">

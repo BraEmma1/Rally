@@ -51,3 +51,31 @@ agent has released or acquired the branch and worktree.
 - **Exact next action** — independently review the three corrections at the
   current PR head and report findings to the owner. Keep the PR in draft
   pending that review and the owner's decision.
+
+## B05 Event Operations integration — 2026-12-10 UTC
+
+- **Agent and handoff state** — Claude Code implemented B05 and released the
+  branch for independent review. No other editor was active on it.
+- **Branch and base** — `feat/event-operations-integration` from `development`
+  at `45f01f33865ae0d5c2ca45e4725891b8a7736147` (B04 merged as #112). No
+  earlier B05 branch or PR existed locally or on GitHub. Verify the current
+  HEAD with Git.
+- **Worktree** — primary checkout. `.impeccable/config.json`,
+  `design-reference/` and `docs/test-data/` predate this task, belong to the
+  owner and stay uncommitted.
+- **Completed** — the event Operations tab, Operations Overview and dashboard
+  summary read live B01–B04 records behind `VITE_RALLY_LIVE_OPERATIONS`, which
+  also requires the Departments, Tasks and Approvals flags. No migration and no
+  new database function. Sample Operations moves to `/organizer/sample-operations`
+  when the flag is on; sample events are no longer bound to real events' Operations tab.
+- **Verification** — unit, TypeScript, builds with the flag on, off and alone,
+  27 PGlite SQL suites, B03 and B04 native PostgreSQL race schedules, every
+  `departments-preview.cjs` mode and the full browser suite. Four
+  `workspace-switcher` `[account]` checks, the `event-manager-access` "Beta
+  Forum" crash and intermittent `event-manager-assignment` checks also fail on
+  unmodified `development`. Hosted behavior is unverified.
+- **Delivery state** — implementation committed and pushed in a draft PR to
+  `development`. Not merged or deployed. No hosted migration is required.
+- **Exact next action** — independently review the draft PR. Then, with owner
+  approval, enable the four live flags in the development deployment and
+  verify Event Operations as an owner, an admin and an assigned event manager.

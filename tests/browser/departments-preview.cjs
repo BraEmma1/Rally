@@ -10,10 +10,11 @@ const { chromium } = require('playwright-core')
 const { launchBrowser } = require('./launch.cjs')
 
 const mode = process.argv[2] || '--test'
-const ports = { '--test': 5237, '--production': 5238, '--disabled': 5239, '--operations': 5240, '--review': 5241, '--finance': 5242, '--procurement': 5243, '--logistics': 5244, '--analytics': 5245, '--unified': 5246, '--live-departments': 5247, '--live-departments-production': 5248, '--live-tasks': 5249, '--live-tasks-production': 5250, '--live-approvals': 5251, '--live-approvals-production': 5252 }
+const ports = { '--test': 5237, '--production': 5238, '--disabled': 5239, '--operations': 5240, '--review': 5241, '--finance': 5242, '--procurement': 5243, '--logistics': 5244, '--analytics': 5245, '--unified': 5246, '--live-departments': 5247, '--live-departments-production': 5248, '--live-tasks': 5249, '--live-tasks-production': 5250, '--live-approvals': 5251, '--live-approvals-production': 5252, '--live-operations': 5253, '--live-operations-production': 5254 }
 const port = ports[mode]
 assert.ok(port, 'Unknown preview test mode')
-const liveApprovalsFixture = mode.startsWith('--live-approvals')
+const liveOperationsFixture = mode.startsWith('--live-operations')
+const liveApprovalsFixture = liveOperationsFixture || mode.startsWith('--live-approvals')
 const liveTasksFixture = liveApprovalsFixture || mode.startsWith('--live-tasks')
 const liveDepartmentsFixture = liveTasksFixture || mode.startsWith('--live-departments')
 const production = mode.endsWith('-production')
@@ -25,6 +26,8 @@ const operationsRoute = demoRoute + '/operations'
 const notice = 'Development preview — sample data'
 const uid = 'd0100000-0000-4000-8000-000000000001'
 const uid2 = 'd0100000-0000-4000-8000-000000000002'
+// B05: an event manager assigned to departmentEvent only.
+const uid3 = 'd0100000-0000-4000-8000-000000000003'
 const output = process.env.SHOTS_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'rally-departments-'))
 const checks = []
 const capture = []
@@ -51,7 +54,36 @@ const taskActivity = []
 const submissions = []
 const taskWrites = []
 const taskReads = []
+const operationReads = []
 const taskEventStaff = new Map()
+// B05 fixture: event ids are UUIDs because the live operations adapter rejects others.
+const opsEmptyEvent = '42000000-0000-4000-8000-000000000032'
+const opsArchivedEvent = '42000000-0000-4000-8000-000000000033'
+const opsBetaEvent = '42000000-0000-4000-8000-000000000034'
+const eventTeamRows = [{ user_id: liveMember, event_id: individualEvent },
+  ...(liveOperationsFixture ? [{ user_id: uid3, event_id: departmentEvent }] : [])]
+const managedBy = (person) => eventTeamRows.filter((row) => row.user_id === person).map((row) => row.event_id)
+// PostgREST eq. and in.() filters; other parameters (select, order, limit) are ignored.
+const matches = (row, url) => [...url.searchParams].every(([key, value]) => {
+  if (value.startsWith('eq.')) return String(row[key]) === value.slice(3)
+  if (value.startsWith('in.(')) return value.slice(4, -1).split(',').map((item) => item.replace(/^"|"$/g, '')).includes(String(row[key]))
+  return true
+})
+const eqOnly = (row, url) => [...url.searchParams].every(([key, value]) => !value.startsWith('eq.') || String(row[key]) === value.slice(3))
+const matchRow = liveOperationsFixture ? matches : eqOnly
+// Emulates the B01/B03 read policies for the manager: event tasks of managed
+// events only, departments assigned to managed events, no rosters.
+function visibleTo(person, table, row) {
+  if (!liveOperationsFixture || person !== uid3) return true
+  const managed = managedBy(uid3)
+  const taskVisible = (taskId) => taskRows.some((task) => task.id === taskId && managed.includes(task.event_id))
+  if (table === 'organization_tasks') return managed.includes(row.event_id)
+  if (table === 'organization_task_submissions' || table === 'organization_task_activity') return taskVisible(row.task_id)
+  if (table === 'organization_department_members') return false
+  if (table === 'organization_department_events') return managed.includes(row.event_id)
+  if (table === 'organization_departments') return departmentEvents.some((assignment) => assignment.department_id === row.id && managed.includes(assignment.event_id))
+  return true
+}
 const liveEvent = (id, name, org = orgAlpha) => ({
   id, name, organization_id: org, description: 'Live API fixture description', location: 'Accra',
   start_date: '2099-03-01', end_date: '2099-03-01', start_time: null, end_time: null, timezone: 'Africa/Accra',
@@ -63,6 +95,9 @@ const liveEvents = [
   liveEvent('fixture-event-private', 'Private fixture event'),
   liveEvent('fixture-event-beta', 'Live Expo', orgBeta),
   ...(liveDepartmentsFixture ? [liveEvent(departmentEvent, 'Live departments event'), liveEvent(individualEvent, 'Live individual event')] : []),
+  ...(liveOperationsFixture ? [liveEvent(opsEmptyEvent, 'Empty operations event'),
+    { ...liveEvent(opsArchivedEvent, 'Archived operations event'), archived_at: '2026-11-01' },
+    liveEvent(opsBetaEvent, 'Beta operations event', orgBeta)] : []),
 ]
 const shellReadRpcs = new Set([
   'organization_member_directory',
@@ -80,6 +115,7 @@ const env = {
   VITE_RALLY_LIVE_DEPARTMENTS: liveDepartmentsFixture ? '1' : '0',
   VITE_RALLY_LIVE_TASKS: liveTasksFixture ? '1' : '0',
   VITE_RALLY_LIVE_APPROVALS: liveApprovalsFixture ? '1' : '0',
+  VITE_RALLY_LIVE_OPERATIONS: liveOperationsFixture ? '1' : '0',
   VITE_RALLY_DEPARTMENTS_PREVIEW: mode === '--test' ? '1' : mode === '--production' ? 'operations' : '0',
 }
 const vite = require.resolve('vite/package.json').replace(/package\.json$/, 'bin/vite.js')
@@ -99,12 +135,12 @@ function testSession(id) {
   }
 }
 
-function organization(id, name, owner) {
+function organization(id, name, owner, role = 'owner') {
   return {
     organization_id: id, organization_name: name, organization_slug: id, organization_description: '',
     organization_logo_url: '', organization_website: '', organization_type: 'organizer', approval_status: 'approved',
     archived_at: null, organization_created_by: owner, organization_created_at: '2026-01-01',
-    organization_updated_at: '2026-01-01', organization_role: 'owner', joined_at: '2026-01-01', event_assignments: [],
+    organization_updated_at: '2026-01-01', organization_role: role, joined_at: '2026-01-01', event_assignments: [],
   }
 }
 
@@ -149,11 +185,11 @@ async function fixture(pageContext, seedSession = true) {
     if (name === 'token') return respond(testSession(url.searchParams.get('grant_type') === 'password' ? uid : uid2))
     if (liveTasksFixture && method === 'GET' && name.startsWith('organization_task')) {
       taskReads.push(url)
+      if (liveOperationsFixture) operationReads.push(id + ' ' + name)
       if (taskApiUnavailable) return intercept.fulfill({ status: 404, headers, json: { code: 'PGRST205', message: 'Task schema unavailable' } })
       const rows = name === 'organization_tasks' ? taskRows : name === 'organization_task_checklist' ? taskChecks :
         name === 'organization_task_submissions' ? submissions : taskActivity
-      return respond(rows.filter((row) => [...url.searchParams].every(([key, value]) =>
-        !value.startsWith('eq.') || String(row[key]) === value.slice(3))))
+      return respond(rows.filter((row) => matchRow(row, url) && visibleTo(id, name, row)))
     }
     if (liveApprovalsFixture && name === 'change_task_submission' && method === 'POST') {
       const { p_organization_id: org, p_task_id: taskId, p_submission_id: submissionId, p_action: action,
@@ -245,6 +281,10 @@ async function fixture(pageContext, seedSession = true) {
     if (liveDepartmentsFixture && method === 'GET' && name.startsWith('organization_department')) {
       if (departmentApiUnavailable) return intercept.fulfill({ status: 404, headers, json: { code: 'PGRST205', message: 'Department schema unavailable' } })
       const rows = name === 'organization_departments' ? departmentRows : name === 'organization_department_members' ? departmentMembers : departmentEvents
+      if (liveOperationsFixture) {
+        operationReads.push(id + ' ' + name)
+        return respond(rows.filter((row) => matches(row, url) && visibleTo(id, name, row)))
+      }
       return respond(rows.filter((row) => url.searchParams.get('organization_id') === 'eq.' + row.organization_id &&
         (!url.searchParams.has('user_id') || url.searchParams.get('user_id') === 'eq.' + row.user_id)))
     }
@@ -287,7 +327,18 @@ async function fixture(pageContext, seedSession = true) {
     }
     if (unifiedFixture && method === 'POST') {
       const body = req.postDataJSON() ?? {}
-      if (name === 'can_manage_event') return respond(body.target_event_id !== 'fixture-event-private')
+      if (name === 'can_manage_event') return respond(body.target_event_id !== 'fixture-event-private' &&
+        (id !== uid3 || managedBy(uid3).includes(body.target_event_id)))
+      if (liveOperationsFixture && name === 'event_team_list') {
+        operationReads.push('rpc:event_team_list:' + body.target_event_id)
+        if (id === uid3 && !managedBy(uid3).includes(body.target_event_id)) {
+          return intercept.fulfill({ status: 400, headers, json: { code: 'P0001', message: 'You do not manage this event' } })
+        }
+        return respond(eventTeamRows.filter((row) => row.event_id === body.target_event_id).map((row) => ({
+          user_id: row.user_id, full_name: row.user_id === uid3 ? 'Event Manager Fixture' : 'Live Fixture Member',
+          job_title: row.user_id === uid3 ? 'Event manager' : '', photo_url: '', assigned_at: '2026-11-01',
+        })))
+      }
       if (name === 'account_is_active') return respond(true)
       if (name === 'event_attendee_page') return respond([{ total_count: body.status_filter === 'confirmed' ? 14 : 0, attendees: [] }])
       if (name === 'event_activity_counts') return respond([{ registrations: 14, checked_in: 10 }])
@@ -298,6 +349,8 @@ async function fixture(pageContext, seedSession = true) {
       }, ...(liveDepartmentsFixture ? [{ user_id: uid, role: 'owner', created_at: '2026-01-01',
         full_name: 'Fixture Organizer', is_self: id === uid }, ...(liveApprovalsFixture ? [
         { user_id: uid2, role: 'owner', full_name: 'Second Fixture Organizer', is_self: id === uid2 },
+      ] : []), ...(liveOperationsFixture ? [
+        { user_id: uid3, role: 'manager', full_name: 'Event Manager Fixture', is_self: id === uid3 },
       ] : [])] : [])])
     }
     if (unifiedFixture && method === 'PATCH' && name === 'events' && url.searchParams.get('id') === 'eq.fixture-event-one') {
@@ -309,7 +362,7 @@ async function fixture(pageContext, seedSession = true) {
     if (method === 'POST' && url.pathname === '/rest/v1/rpc/' + name && shellReadRpcs.has(name)) return respond([])
     if (name === 'get_my_organization_access') {
       return respond(id ? [
-        organization(orgAlpha, 'Review Workspace Alpha', id),
+        organization(orgAlpha, 'Review Workspace Alpha', id, id === uid3 ? 'manager' : 'owner'),
         ...(id === uid ? [organization(orgBeta, 'Review Workspace Beta', id)] : []),
       ] : [])
     }
@@ -318,9 +371,9 @@ async function fixture(pageContext, seedSession = true) {
       const rows = name === 'user_accounts' ? [{ user_id: id, account_type: 'organizer', status: 'active' }]
         : name === 'profiles' ? [{ id, full_name: id === uid2 ? 'Second Fixture Organizer' : 'Fixture Organizer',
             email: 'fixture@example.test', photo_url: '', job_title: 'Organizer', company: 'Shell Fixture' }]
+        : liveOperationsFixture && name === 'event_team' ? eventTeamRows.filter((row) => matches(row, url))
         : liveDepartmentsFixture && name === 'event_team' ? [{ user_id: liveMember, event_id: individualEvent }]
-        : unifiedFixture && name === 'events' ? liveEvents.filter((row) => [...url.searchParams].every(([key, value]) =>
-            !value.startsWith('eq.') || String(row[key]) === value.slice(3)))
+        : unifiedFixture && name === 'events' ? liveEvents.filter((row) => matchRow(row, url))
         : []
       return respond(single ? rows[0] ?? null : rows)
     }
@@ -1538,6 +1591,223 @@ async function unifiedInteractions() {
   done('task and real event linkage, mobile destinations, workspace isolation and no synthetic backend writes')
   await context.close()
 }
+// B05: live Event Operations, Operations Overview and dashboard summary.
+async function liveOperationsInteractions() {
+  const past = '2020-01-01'
+  const future = '2099-01-01'
+  const ids = (n) => '42000000-0000-4000-8000-0000000001' + String(n).padStart(2, '0')
+  const [deptVenue, deptGuest, deptMarketing, deptBeta] = [1, 2, 3, 4].map(ids)
+  const [t1, t2, t3, t4, t5, t6, t7] = [10, 11, 12, 13, 14, 15, 16].map(ids)
+  const pendingId = ids(20)
+  const department = (id, name, org = orgAlpha) => ({ id, organization_id: org, name, description: '', responsibilities: '', archived_at: null })
+  departmentRows.push(department(deptVenue, 'Venue operations'), department(deptGuest, 'Guest services'),
+    department(deptMarketing, 'Marketing'), department(deptBeta, 'Beta logistics', orgBeta))
+  departmentMembers.push(
+    { organization_id: orgAlpha, department_id: deptVenue, user_id: uid, responsibility: 'Venue lead', is_lead: true },
+    { organization_id: orgAlpha, department_id: deptVenue, user_id: liveMember, responsibility: 'Ushers', is_lead: false })
+  departmentEvents.push({ organization_id: orgAlpha, department_id: deptVenue, event_id: departmentEvent },
+    { organization_id: orgAlpha, department_id: deptGuest, event_id: departmentEvent })
+  const task = (id, title, fields, org = orgAlpha) => ({ id, organization_id: org, title, description: 'Never read by operations views',
+    department_id: null, assignee_id: null, event_id: null, priority: 'Normal', due_date: null, status: 'To Do', ...fields })
+  taskRows.push(
+    task(t1, 'Confirm stage layout', { department_id: deptVenue, assignee_id: liveMember, event_id: departmentEvent, due_date: past, status: 'In Progress' }),
+    task(t2, 'Brief ushers', { department_id: deptVenue, assignee_id: uid, event_id: departmentEvent, due_date: future, status: 'Completed' }),
+    task(t3, 'Print badges', { department_id: deptVenue, assignee_id: liveMember, event_id: departmentEvent, due_date: future, status: 'In Review' }),
+    task(t4, 'Order signage', { event_id: departmentEvent, due_date: '2098-06-01' }),
+    task(t5, 'Archive report', { event_id: opsArchivedEvent, assignee_id: uid, status: 'Completed' }),
+    task(t6, 'Plan budget', { department_id: deptMarketing, assignee_id: uid, due_date: past }),
+    task(t7, 'Beta setup', { department_id: deptBeta, event_id: opsBetaEvent }, orgBeta))
+  submissions.push({ id: pendingId, task_id: t3, organization_id: orgAlpha, version: 1, description: 'Badge proof',
+    supporting_links: [], submitted_by: liveMember, submitted_at: '2026-12-06T10:00:00Z', status: 'Pending',
+    reviewed_by: null, reviewed_at: null, feedback: null })
+  taskActivity.push(
+    { id: ids(30), task_id: t1, message: 'Moved to In Progress', actor_id: liveMember, created_at: '2026-12-05T09:00:00Z' },
+    { id: ids(31), task_id: t3, message: 'Submitted work for review', actor_id: liveMember, created_at: '2026-12-06T10:00:00Z' },
+    { id: ids(32), task_id: t6, message: 'Created task', actor_id: uid, created_at: '2026-12-01T08:00:00Z' },
+    { id: ids(33), task_id: t7, message: 'Beta activity', actor_id: uid, created_at: '2026-12-07T08:00:00Z' })
+
+  const region = (scope, name) => scope.getByRole('region', { name, exact: true })
+  const metrics = (scope) => scope.locator('dl').first().evaluate((list) => Object.fromEntries([...list.children]
+    .map((item) => [item.querySelector('dt').textContent.trim(), item.querySelector('dd').textContent.trim()])))
+  const item = (scope, text) => scope.getByRole('listitem').filter({ hasText: text })
+  const links = (scope) => scope.getByRole('link').allTextContents()
+  const href = (scope, name) => scope.getByRole('link', { name, exact: true }).first().getAttribute('href')
+
+  const owner = await open(1440, 1000, '/organizer')
+  const { page } = owner
+  const summary = region(main(page), 'Operations summary')
+  await summary.locator('dl').waitFor()
+  assert.deepEqual(await metrics(summary), { 'Active departments': '3', 'Task completion': '33%', 'Overdue tasks': '2', 'Pending approvals': '1' })
+  assert.equal(await region(main(page), 'Sample operations summary').count(), 0)
+  assert.equal(await href(summary, 'Pending approvals'), '/organizer/approvals')
+  assert.equal(await page.locator('aside').getByRole('link', { name: 'Operations Overview', exact: true }).count(), 1)
+  done('dashboard summary shows live metrics and replaces the sample summary')
+
+  await summary.getByRole('link', { name: 'Open Operations Overview', exact: true }).click()
+  await heading(page, 'Operations Overview').waitFor()
+  await main(page).locator('dl').first().waitFor()
+  assert.deepEqual(await metrics(main(page)), {
+    'Active departments': '3', 'Organization staff': '4', 'Active events': '6', 'Total tasks': '6',
+    'Tasks in progress': '1', 'Overdue tasks': '2', 'Pending approvals': '1', 'Completed tasks': '2',
+  })
+  const performance = region(main(page), 'Department performance')
+  await item(performance, 'Venue operations').getByText('33% · 1/3 complete', { exact: true }).waitFor()
+  await item(performance, 'Marketing').getByText('0% · 0/1 complete', { exact: true }).waitFor()
+  await item(performance, 'Guest services').getByText('No tasks yet', { exact: true }).waitFor()
+  assert.equal(await href(performance, 'Venue operations'), '/organizer/departments/' + deptVenue)
+  const deadlines = region(main(page), 'Upcoming deadlines')
+  assert.deepEqual(await links(deadlines), ['Order signage', 'Live departments event', 'Print badges', 'Live departments event'])
+  assert.equal(await href(deadlines, 'Live departments event'), '/organizer/events/' + departmentEvent)
+  const recent = region(main(page), 'Recent operational activity')
+  assert.deepEqual(await links(recent), ['Print badges', 'Confirm stage layout', 'Plan budget'])
+  assert.equal(await href(recent, 'Print badges'), '/organizer/tasks/' + t3)
+  assert.equal(taskReads.some((url) => url.pathname.endsWith('organization_task_checklist')), false)
+  assert.ok(taskReads.filter((url) => url.pathname.endsWith('organization_tasks')).every((url) => !url.searchParams.get('select').includes('description')))
+  done('Operations Overview: organization metrics, department completion, deadlines and activity from live records')
+
+  const readsBefore = taskReads.length
+  await page.goto(base + '/organizer/events/' + departmentEvent + '?tab=operations', { waitUntil: 'domcontentloaded' })
+  const ops = region(main(page), 'Event operations')
+  await ops.locator('dl').waitFor()
+  assert.deepEqual(await metrics(ops), { 'Task completion': '25%', 'Event tasks': '4', 'Pending approvals': '1', 'Overdue deliverables': '1' })
+  await ops.getByText(/does not measure overall event readiness/).waitFor()
+  const assigned = region(ops, 'Assigned departments')
+  await item(assigned, 'Venue operations').getByText('Lead: Fixture Organizer', { exact: true }).waitFor()
+  await item(assigned, 'Venue operations').getByText('33% · 1/3 complete', { exact: true }).waitFor()
+  await item(assigned, 'Guest services').getByText('No tasks yet', { exact: true }).waitFor()
+  assert.equal(await assigned.getByText('Marketing').count(), 0)
+  const staff = region(ops, 'Department staff')
+  await staff.getByText('Fixture Organizer (Lead)', { exact: false }).waitFor()
+  await staff.getByText('· Ushers', { exact: true }).waitFor()
+  const assignees = region(ops, 'Task assignees')
+  await item(assignees, 'Live Fixture Member').getByText('2 open · 2 total', { exact: true }).waitFor()
+  await item(assignees, 'Fixture Organizer').getByText('0 open · 1 total', { exact: true }).waitFor()
+  await region(ops, 'Individual event access').getByText('Event Manager Fixture', { exact: true }).waitFor()
+  assert.deepEqual(await links(region(ops, 'Overdue deliverables')), ['Confirm stage layout'])
+  assert.deepEqual(await links(region(ops, 'Completed tasks')), ['Brief ushers'])
+  assert.deepEqual((await links(region(ops, 'Event tasks'))).sort(), ['Brief ushers', 'Confirm stage layout', 'Order signage', 'Print badges'])
+  assert.deepEqual(await links(region(ops, 'Recent operational activity')), ['Print badges', 'Confirm stage layout'])
+  const approvals = region(ops, 'Pending approvals')
+  await approvals.getByText('Version 1 · Live Fixture Member', { exact: true }).waitFor()
+  assert.equal(await href(approvals, 'Print badges'), '/organizer/approvals/' + pendingId)
+  assert.equal(await href(region(ops, 'Event tasks'), 'Order signage'), '/organizer/tasks/' + t4)
+  const eventReads = taskReads.slice(readsBefore)
+  assert.ok(eventReads.some((url) => url.pathname.endsWith('organization_task_submissions')))
+  for (const url of eventReads.filter((read) => read.pathname.endsWith('organization_tasks'))) {
+    assert.equal(url.searchParams.get('event_id'), 'eq.' + departmentEvent)
+  }
+  for (const url of eventReads.filter((read) => !read.pathname.endsWith('organization_tasks'))) {
+    assert.match(url.searchParams.get('task_id') ?? '', /^in\.\(/)
+  }
+  assert.equal(eventReads.some((url) => url.pathname.endsWith('organization_task_checklist')), false)
+  if (!production) {
+    const sampleTabs = main(page).getByRole('navigation', { name: 'Sample event features' })
+    assert.equal(await sampleTabs.getByRole('button', { name: 'Operations', exact: true }).count(), 0)
+    assert.equal(await region(main(page), 'Sample event scenario').count(), 0)
+  }
+  await approvals.getByRole('link', { name: 'Print badges', exact: true }).click()
+  await page.waitForURL(base + '/organizer/approvals/' + pendingId)
+  done('Event Operations: event-scoped departments, leads, staff kinds, deadlines, approvals and activity with real links')
+
+  await page.goto(base + '/organizer/events/' + opsEmptyEvent + '?tab=operations', { waitUntil: 'domcontentloaded' })
+  await ops.locator('dl').waitFor()
+  assert.deepEqual(await metrics(ops), { 'Task completion': 'No tasks', 'Event tasks': '0', 'Pending approvals': '0', 'Overdue deliverables': '0' })
+  for (const text of ['No departments are assigned to this event.', 'No department staff for this event.', 'No tasks are linked to this event.',
+    'No staff have individual access to this event.', 'No submissions are awaiting review.', 'No task activity for this event yet.']) {
+    await ops.getByText(text, { exact: true }).waitFor()
+  }
+  await page.goto(base + '/organizer/events/' + opsArchivedEvent + '?tab=operations', { waitUntil: 'domcontentloaded' })
+  await ops.getByText('This event is archived. Its operational records are read-only.', { exact: true }).waitFor()
+  assert.deepEqual(await links(region(ops, 'Completed tasks')), ['Archive report'])
+  assert.equal(await ops.getByRole('button').count(), 0)
+  done('empty event shows no tasks rather than 0%, and an archived event is read-only')
+
+  await page.setViewportSize({ width: 320, height: 820 })
+  await page.goto(base + '/organizer/events/' + departmentEvent + '?tab=operations', { waitUntil: 'domcontentloaded' })
+  await ops.locator('dl').waitFor()
+  await overflow(page, 'event operations 320')
+  await page.goto(base + '/organizer/operations', { waitUntil: 'domcontentloaded' })
+  await heading(page, 'Operations Overview').waitFor()
+  await main(page).locator('dl').first().waitFor()
+  await overflow(page, 'operations overview 320')
+  await button(page, 'More menu').click()
+  await dialog(page, 'Organizer menu').getByRole('link', { name: 'Operations Overview', exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  done('phone layouts fit and the More drawer links Operations Overview')
+
+  taskApiUnavailable = true
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await main(page).getByRole('alert').getByText(/Could not load operational records/).waitFor()
+  assert.equal(await main(page).locator('dl').count(), 0)
+  taskApiUnavailable = false
+  await button(main(page), 'Retry').click()
+  await main(page).locator('dl').first().waitFor()
+  done('a backend failure shows an error with Retry, never sample figures')
+
+  await page.getByRole('button', { name: /Switch workspace.*Review Workspace Alpha/ }).first().click()
+  await page.getByText('Review Workspace Beta', { exact: true }).first().click()
+  await page.getByRole('button', { name: /Switch workspace.*Review Workspace Beta/ }).first().waitFor()
+  await heading(page, 'Operations Overview').waitFor()
+  await region(main(page), 'Department performance').getByRole('link', { name: 'Beta logistics', exact: true }).waitFor()
+  assert.equal((await metrics(main(page)))['Total tasks'], '1')
+  assert.equal(await main(page).getByRole('link', { name: 'Venue operations', exact: true }).count(), 0)
+  assert.deepEqual(await links(region(main(page), 'Recent operational activity')), ['Beta setup'])
+  done('organization switching shows only the selected organization’s operations')
+
+  if (!production) {
+    const before = taskReads.length
+    await page.goto(base + '/organizer/sample-operations', { waitUntil: 'domcontentloaded' })
+    await heading(page, 'Operations Overview').waitFor()
+    await main(page).getByLabel('Viewing as').waitFor()
+    assert.equal(await main(page).getByText('Confirm stage layout').count(), 0)
+    assert.equal(taskReads.length, before)
+    await page.goto(base + '/organizer/events/' + departmentEvent + '?tab=finance', { waitUntil: 'domcontentloaded' })
+    await region(main(page), 'Sample event scenario').waitFor()
+    assert.equal(await region(main(page), 'Event operations').count(), 0)
+    done('sample operations stay on their own routes and never read live tasks')
+  } else {
+    for (const file of fs.readdirSync('dist/assets').filter((name) => name.endsWith('.js'))) {
+      assert.doesNotMatch(fs.readFileSync(path.join('dist/assets', file), 'utf8'),
+        /sample-department-organization|sample-task-|Accra Events Collective|Regional Founders Forum|\/organizer\/sample-operations|Sample operations summary/)
+    }
+    done('production bundle contains no sample operations data')
+  }
+  await owner.context.close()
+
+  const manager = await open(1440, 1000, '/organizer/events/' + departmentEvent + '?tab=operations', uid3)
+  const managerPage = manager.page
+  const managerOps = region(main(managerPage), 'Event operations')
+  await managerOps.locator('dl').waitFor()
+  assert.deepEqual(await metrics(managerOps), { 'Task completion': '25%', 'Event tasks': '4', 'Pending approvals': '1', 'Overdue deliverables': '1' })
+  const restricted = 'Department rosters and leads are visible to organization owners and administrators.'
+  await region(managerOps, 'Department staff').getByText(restricted, { exact: true }).waitFor()
+  await region(managerOps, 'Assigned departments').getByText(restricted, { exact: true }).waitFor()
+  await item(region(managerOps, 'Assigned departments'), 'Venue operations').getByText('33% · 1/3 complete', { exact: true }).waitFor()
+  assert.equal(await managerOps.getByText(/^Lead/).count(), 0)
+  assert.equal(operationReads.some((read) => read === uid3 + ' organization_department_members'), false)
+  await managerPage.goto(base + '/organizer/events/' + individualEvent + '?tab=operations', { waitUntil: 'domcontentloaded' })
+  await heading(managerPage, "You don't manage this event").waitFor()
+  assert.equal(await region(main(managerPage), 'Event operations').count(), 0)
+  assert.equal(operationReads.includes('rpc:event_team_list:' + individualEvent), false)
+  await managerPage.goto(base + '/organizer/operations', { waitUntil: 'domcontentloaded' })
+  await heading(managerPage, 'Operations Overview').waitFor()
+  await main(managerPage).getByText('Showing departments, tasks and approvals for the events you manage, plus tasks assigned to you.', { exact: true }).waitFor()
+  await main(managerPage).locator('dl').first().waitFor()
+  assert.deepEqual(await metrics(main(managerPage)), {
+    'Active departments': '2', 'Organization staff': '4', 'Active events': '1', 'Total tasks': '4',
+    'Tasks in progress': '1', 'Overdue tasks': '1', 'Pending approvals': '1', 'Completed tasks': '1',
+  })
+  assert.equal(await main(managerPage).getByRole('link', { name: 'Marketing', exact: true }).count(), 0)
+  assert.equal(await main(managerPage).getByText('Plan budget').count(), 0)
+  done('event manager: only managed events’ records, restricted rosters and leads, unmanaged event denied')
+  await manager.context.close()
+
+  assert.deepEqual(writes, [])
+  assert.deepEqual(errors, [])
+  done('no backend writes and no page errors')
+}
+
 async function liveApprovalInteractions() {
   const taskId = '42000000-0000-4000-8000-000000000050'
   const title = 'Confirm venue handoff'
@@ -1925,6 +2195,8 @@ async function mainTest() {
     if (mode === '--production') verifyProductionAssets()
     done(mode + ' excludes the direct route and desktop and mobile links')
     await context.close()
+  } else if (liveOperationsFixture) {
+    await liveOperationsInteractions()
   } else if (liveApprovalsFixture) {
     await liveApprovalInteractions()
   } else if (liveTasksFixture) {
