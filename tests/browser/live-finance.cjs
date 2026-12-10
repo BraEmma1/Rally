@@ -78,6 +78,8 @@ function reset() {
     // database) or 'lose-response' (commits, then the connection fails).
     faults: [],
     failReads: 0,
+    // Delays (ms) for the next snapshot reads, one per read: a slow confirming read.
+    slowReads: [],
     unavailable: false,
     deny: false,
   }
@@ -122,6 +124,14 @@ function audit(actor, entity, entityId, eventId, action, reason = null, after = 
     actor_id: actor, reason, created_at: new Date().toISOString(), before: null, after })
 }
 
+// The details change_event_finance records in a creation's history entry.
+function creationDetails(actor, action, p) {
+  const base = { event_id: p.eventId, department_id: p.departmentId ?? null, description: p.description, amount: p.amount }
+  if (action === 'request') return { ...base, category: p.category, requested_by: actor }
+  if (action === 'expense') return { ...base, category: p.category, paid_on: p.date, source: 'direct', recorded_by: actor }
+  return { ...base, source: p.source, status: p.status, expected_on: p.date, received_on: p.status === 'Received' ? p.date : null, recorded_by: actor }
+}
+
 // Contract-level emulation of change_event_finance.
 function changeFinance(actor, action, p) {
   const fail = (code, message) => ({ code, message })
@@ -130,10 +140,13 @@ function changeFinance(actor, action, p) {
   if (isManager(actor) && !managerAction) return fail('42501', 'Finance access denied.')
   const eventOf = (id) => state.events.find((row) => row.id === id)
   if (['expense', 'request', 'revenue'].includes(action)) {
-    // As in the database: the same person resending the same creation gets the original back.
+    // As in the database: the same person resending the same creation gets the original
+    // back (its creation history entry holds these details); any other reuse is refused.
     const saved = [...state.finance_expenses, ...state.finance_expense_requests, ...state.finance_revenue].find((row) => row.id === p.id)
     if (saved) {
-      const same = (saved.recorded_by ?? saved.requested_by) === actor && saved.amount === p.amount && saved.description === p.description
+      const details = creationDetails(actor, action, p)
+      const same = state.finance_activity.some((row) => row.entity_id === p.id && ['created', 'submitted'].includes(row.action)
+        && row.actor_id === actor && Object.entries(details).every(([key, value]) => row.after?.[key] === value))
       return same ? p.id : fail('55000', 'This record was already saved with different details. Refresh to see it.')
     }
   }
@@ -150,14 +163,14 @@ function changeFinance(actor, action, p) {
   if (action === 'expense') {
     state.finance_expenses.unshift(expense({ id: p.id, event_id: p.eventId, department_id: p.departmentId, category: p.category,
       description: p.description, amount: p.amount, paid_on: p.date, recorded_by: actor }))
-    audit(actor, 'expense', p.id, p.eventId, 'created', null, { description: p.description })
+    audit(actor, 'expense', p.id, p.eventId, 'created', null, creationDetails(actor, action, p))
     return p.id
   }
   if (action === 'request') {
     if (isManager(actor) && !state.eventTeam.some((row) => row.user_id === actor && row.event_id === p.eventId)) return fail('42501', 'Finance access denied.')
     state.finance_expense_requests.unshift(request({ id: p.id, event_id: p.eventId, department_id: p.departmentId, category: p.category,
       description: p.description, amount: p.amount, requested_by: actor, requested_at: new Date().toISOString() }))
-    audit(actor, 'request', p.id, p.eventId, 'submitted', null, { description: p.description })
+    audit(actor, 'request', p.id, p.eventId, 'submitted', null, creationDetails(actor, action, p))
     return p.id
   }
   if (['approve', 'reject', 'settle'].includes(action)) {
@@ -191,7 +204,7 @@ function changeFinance(actor, action, p) {
     state.finance_revenue.unshift(revenue({ id: p.id, event_id: p.eventId, department_id: p.departmentId, source: p.source,
       description: p.description, amount: p.amount, status: p.status, expected_on: p.date,
       received_on: p.status === 'Received' ? p.date : null, received_by: p.status === 'Received' ? actor : null, recorded_by: actor }))
-    audit(actor, 'revenue', p.id, p.eventId, 'created', null, { description: p.description })
+    audit(actor, 'revenue', p.id, p.eventId, 'created', null, creationDetails(actor, action, p))
     return p.id
   }
   if (action === 'receive-revenue') {
@@ -279,6 +292,7 @@ async function open(base, person, pathname, { width = 1440, height = 1000, timez
     }
     if (method === 'POST' && name === 'get_finance_snapshot') {
       state.reads.push(id + ' ' + name)
+      if (state.slowReads.length) await delay(state.slowReads.shift())
       if (state.unavailable || state.failReads > 0) {
         state.failReads = Math.max(0, state.failReads - 1)
         return intercept.fulfill({ status: 404, headers, json: { code: 'PGRST202', message: 'function unavailable' } })
@@ -713,7 +727,69 @@ async function retryFlows(base) {
   assert.equal(await sheet.getByRole('alert').count(), 0)
   assert.equal(state.finance_expenses.filter((row) => row.request_id === stage.id).length, 1)
   done('a settlement whose response is lost is confirmed from the snapshot and never repeated')
+
+  // A slow confirming read: the write lock and the pending state are held until the
+  // outcome is established, so no further financial change can start meanwhile.
+  await page.goto(base + '/organizer/finance/expenses', { waitUntil: 'domcontentloaded' })
+  await heading(page, 'Expenses').waitFor()
+  const before = writesOf('expense').length
+  state.faults.push({ action: 'expense', mode: 'lose-response' })
+  await button(main(page), 'Record expense').click()
+  sheet = dialog(page, 'Record expense')
+  await sheet.getByLabel('Description').fill('Ice delivery')
+  await sheet.getByLabel('Event').selectOption(summit)
+  await sheet.getByLabel('Category').selectOption('Hospitality')
+  await sheet.getByLabel('Amount (GHS)').fill('120')
+  const readsBefore = state.reads.length
+  state.slowReads.push(2500)
+  await button(sheet, 'Record expense').click()
+  await until(() => writesOf('expense').length === before + 1 && state.reads.length > readsBefore, 'the confirming read starts')
+  assert.equal(await button(sheet, 'Saving…').isDisabled(), true, 'the form stays saving while the outcome is checked')
+  // A second submission (the button is disabled, so submit the form directly) is refused locally.
+  await sheet.locator('form').evaluate((form) => form.requestSubmit())
+  await sheet.getByRole('alert').filter({ hasText: 'Another financial change is still saving.' }).waitFor()
+  assert.equal(writesOf('expense').length, before + 1, 'no second write while reconciling')
+  assert.equal(await button(sheet, 'Saving…').isDisabled(), true)
+  await sheet.waitFor({ state: 'detached' })
+  assert.equal(writesOf('expense').length, before + 1)
+  assert.equal(state.finance_expenses.filter((row) => row.description === 'Ice delivery').length, 1)
+  done('a slow confirming read keeps the form saving and blocks further financial changes until it finishes')
+
+  // A record already saved under this form's id with other details (an earlier attempt
+  // whose outcome was lost, then the amount was changed) is not taken as this attempt.
+  state.faults.push({ action: 'expense', mode: 'lose-response' })
+  state.failReads = 1
+  await button(main(page), 'Record expense').click()
+  sheet = dialog(page, 'Record expense')
+  await sheet.getByLabel('Description').fill('Cable ramps')
+  await sheet.getByLabel('Event').selectOption(summit)
+  await sheet.getByLabel('Category').selectOption('Production')
+  await sheet.getByLabel('Amount (GHS)').fill('300')
+  await button(sheet, 'Record expense').click()
+  await sheet.getByRole('alert').filter({ hasText: 'the latest records could not be loaded' }).waitFor()
+  const first = writesOf('expense').at(-1).p_payload
+  assert.equal(state.finance_expenses.filter((row) => row.id === first.id && row.amount === first.amount).length, 1)
+  await sheet.getByLabel('Amount (GHS)').fill('450')
+  state.faults.push({ action: 'expense', mode: 'drop-request' })
+  state.slowReads.push(800)
+  await button(sheet, 'Record expense').click()
+  await sheet.getByRole('alert').filter({ hasText: 'already saved from this form with different details' }).waitFor()
+  const second = writesOf('expense').at(-1).p_payload
+  assert.equal(second.id, first.id)
+  assert.notEqual(second.amount, first.amount)
+  assert.equal(await sheet.isVisible(), true, 'the form stays open: these details were not saved')
+  assert.deepEqual(state.finance_expenses.filter((row) => row.id === first.id).map((row) => [row.amount, row.recorded_by]), [[first.amount, owner]])
+  assert.equal(state.finance_activity.filter((row) => row.entity_id === first.id && row.action === 'created').length, 1)
+  done('reconciliation never confirms different details because the record id already exists')
   await context.close()
+}
+
+async function until(check, what, timeout = 10_000) {
+  const end = Date.now() + timeout
+  while (!check()) {
+    if (Date.now() > end) throw new Error('Timed out waiting until ' + what)
+    await delay(20)
+  }
 }
 
 async function failureStates(base) {

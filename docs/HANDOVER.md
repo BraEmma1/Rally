@@ -145,3 +145,24 @@ agent has released or acquired the branch and worktree.
   `VITE_RALLY_LIVE_FINANCE` with `VITE_RALLY_LIVE_DEPARTMENTS` in the
   development deployment, and verify Finance as an owner, a second admin and an
   assigned event manager.
+
+## B06 review round 2 — 2026-12-10 UTC
+
+- **Agent and handoff state** — Claude Code resolved the one remaining finding
+  of the second independent review of draft PR #114 and released
+  `feat/finance-management` for review. No other editor was active on it.
+- **Base** — the review-correction commit `d28a885`; the fix is a follow-up
+  commit on the same branch. Verify the current HEAD with Git.
+- **Completed** — `useFinanceWorkspace` now awaits reconciliation inside the
+  write lock, so the lock and pending state stay held until an unconfirmed
+  write's outcome is established. Creation reconciliation confirms a write only
+  when this person's creation history entry (or, outside the loaded history,
+  the stored record and its creator) matches the payload's details, as the
+  database's replay check does; an id already used with other details is
+  reported, not confirmed. The browser stub records creation details as the
+  database does, and two regression checks use a delayed confirming read.
+  No migration, financial rule or authorization change.
+- **Delivery state** — committed and pushed to draft PR #114. Not merged or
+  deployed. The migration is not applied to any hosted project.
+- **Exact next action** — independent review; then, with owner approval, the
+  rally-dev steps listed in the previous entry.

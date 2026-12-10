@@ -89,7 +89,10 @@ what once sent an old amount. It checks the settlement wording, reports that
 flag unbudgeted spending per event, the Ghana business date in a UTC+14 browser,
 and network faults: a lost response confirmed from a fresh snapshot, a dropped
 request retried with the same id, a lost response whose confirmation also fails
-and is retried safely, and a lost settlement response.
+and is retried safely, and a lost settlement response. A slow confirming read
+must keep the form saving and refuse a second submission until it finishes, and
+a record already saved under the form's id with other details must never be
+confirmed as the new attempt.
 `node tests/browser/live-finance.cjs --production` builds the app with the flag
 on and off and checks the live route, navigation, event tab and bundled RPC.
 

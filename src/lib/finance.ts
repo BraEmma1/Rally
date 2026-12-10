@@ -256,15 +256,58 @@ export async function changeFinance(organizationId: string, action: FinanceActio
 // One id per intended creation: a form keeps it for every retry of the same record.
 export const newRecordId = () => crypto.randomUUID()
 
-// After an unconfirmed write, whether the reloaded records show it took effect.
-// Creations are recognised by their client-chosen id; a settlement by its request
-// being settled. Other changes are versioned, so a retry of one that did apply is
-// refused as stale rather than applied twice; they are not auto-confirmed.
+// The details change_event_finance records in a creation's history entry, as the
+// database normalises them. A creation is confirmed only when they match, so a
+// record that already exists under this id with other details is never mistaken
+// for this attempt (the form may have changed since an earlier, lost attempt).
+function creationDetails(action: FinanceAction, payload: Record<string, unknown>): Record<string, unknown> | null {
+  const text = (value: unknown) => typeof value === 'string' ? value.trim() : value
+  const base = { event_id: payload.eventId, department_id: payload.departmentId ?? null, description: text(payload.description), amount: payload.amount }
+  if (action === 'request') return { ...base, category: payload.category }
+  if (action === 'expense') return { ...base, category: payload.category, paid_on: payload.date, source: 'direct' }
+  if (action === 'revenue') {
+    return { ...base, source: payload.source, status: payload.status, expected_on: payload.date,
+      received_on: payload.status === 'Received' ? payload.date : null }
+  }
+  return null
+}
+
+const sameDetails = (stored: Record<string, unknown> | null, expected: Record<string, unknown>) => !!stored
+  && Object.entries(expected).every(([key, value]) => key === 'amount' ? Number(stored[key]) === Number(value) : (stored[key] ?? null) === value)
+
+// After an unconfirmed write, whether the reloaded records show that this write took
+// effect. A creation counts only when this person created a record under its id with
+// exactly these details: its creation history entry is checked as the database's own
+// replay check does, and the stored record and its creator stand in when that entry
+// is outside the loaded history. A settlement counts when its request is settled
+// (it always records the approved amount). Other changes are versioned, so a retry of
+// one that did apply is refused as stale rather than applied twice; they are not
+// auto-confirmed.
 export function financeWriteApplied(data: FinanceWorkspace, action: FinanceAction, payload: Record<string, unknown>) {
   const id = payload.id
-  if (action === 'expense') return data.expenses.some((row) => row.id === id)
-  if (action === 'request') return data.requests.some((row) => row.id === id)
-  if (action === 'revenue') return data.revenue.some((row) => row.id === id)
   if (action === 'settle') return data.requests.some((row) => row.id === id && row.status === 'Settled')
-  return false
+  const expected = creationDetails(action, payload)
+  if (!expected) return false
+  const entity = action === 'request' ? 'request' : action === 'expense' ? 'expense' : 'revenue'
+  const created = data.activity.find((row) => row.entity === entity && row.entityId === id && (row.action === 'created' || row.action === 'submitted'))
+  if (created) return created.actorId === data.personId && sameDetails(created.after, expected)
+  const stored = action === 'request'
+    ? data.requests.find((row) => row.id === id)
+    : action === 'expense' ? data.expenses.find((row) => row.id === id) : data.revenue.find((row) => row.id === id)
+  if (!stored) return false
+  const creator = 'requestedBy' in stored ? stored.requestedBy : stored.recordedBy
+  const current: Record<string, unknown> = 'requestedBy' in stored
+    ? { event_id: stored.eventId, department_id: stored.departmentId, description: stored.description, amount: stored.amount, category: stored.category }
+    : 'paidOn' in stored
+      ? { event_id: stored.eventId, department_id: stored.departmentId, description: stored.description, amount: stored.amount,
+          category: stored.category, paid_on: stored.paidOn, source: stored.source }
+      : { event_id: stored.eventId, department_id: stored.departmentId, description: stored.description, amount: stored.amount,
+          source: stored.source, status: stored.status, expected_on: stored.expectedOn, received_on: stored.receivedOn }
+  return creator === data.personId && sameDetails(current, expected)
+}
+
+// Whether a record already exists under a creation's id (whoever made it, whatever its details).
+export function financeIdTaken(data: FinanceWorkspace, payload: Record<string, unknown>) {
+  const id = payload.id
+  return [...data.expenses, ...data.requests, ...data.revenue].some((row) => row.id === id)
 }
