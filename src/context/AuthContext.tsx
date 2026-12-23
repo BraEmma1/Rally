@@ -41,7 +41,6 @@ type AuthContextValue = {
   resetPassword: (email: string) => Promise<{ error: string | null }>
   updatePassword: (newPassword: string) => Promise<{ error: string | null }>
   signInWithGoogle: () => Promise<{ error: string | null }>
-  signInWithLinkedIn: () => Promise<{ error: string | null }>
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined)
@@ -631,7 +630,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // before the exchange can happen — which is why sign-in ended on /login.
   // /auth/callback waits for the session, then defers to the normal guards so
   // profile completeness decides between onboarding and the dashboard.
-  async function startOAuth(provider: 'google' | 'linkedin_oidc') {
+  async function startOAuth(provider: 'google') {
     // A stale message from a previous failed attempt should not sit next to a
     // fresh try — clear it when the user starts a new sign-in.
     setOauthError(null)
@@ -649,12 +648,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return startOAuth('google')
   }
 
-  async function signInWithLinkedIn() {
-    return startOAuth('linkedin_oidc')
-  }
-
   return (
-    <AuthContext.Provider value={{ session, user, profile, account, accountError, loading, revalidating, isRecovery, recoveryError, oauthError, clearOauthError: () => setOauthError(null), signUp, signIn, signOut, refreshProfile, refreshAccount, resetPassword, updatePassword, signInWithGoogle, signInWithLinkedIn }}>
+    <AuthContext.Provider value={{ session, user, profile, account, accountError, loading, revalidating, isRecovery, recoveryError, oauthError, clearOauthError: () => setOauthError(null), signUp, signIn, signOut, refreshProfile, refreshAccount, resetPassword, updatePassword, signInWithGoogle }}>
       {children}
     </AuthContext.Provider>
   )
