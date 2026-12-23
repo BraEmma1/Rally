@@ -1,6 +1,7 @@
 import { useState } from 'react'
+import { cn } from '@/lib/utils'
 
-export function GoogleButton({ onClick, loading }: { onClick: () => void; loading?: boolean }) {
+export function GoogleButton({ onClick, loading, className }: { onClick: () => void; loading?: boolean; className?: string }) {
   const [hover, setHover] = useState(false)
   return (
     <button
@@ -9,7 +10,10 @@ export function GoogleButton({ onClick, loading }: { onClick: () => void; loadin
       disabled={loading}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
-      className="flex w-full items-center justify-center gap-3 rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50 disabled:opacity-50"
+      className={cn(
+        'flex w-full items-center justify-center gap-3 rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50 disabled:opacity-50',
+        className
+      )}
     >
       <svg className="h-5 w-5" viewBox="0 0 24 24" aria-hidden="true">
         <path

@@ -228,3 +228,23 @@ agent has released or acquired the branch and worktree.
 - **Delivery state** — committed and pushed to draft PR #115. Not merged or
   deployed. The migration is not applied to any hosted project.
 - **Exact next action** — independent review.
+
+## Login page redesign — 2026-12-23 UTC
+
+- **Agent and handoff state** — Claude Code built the redesign on
+  `design/login-redesign` from `development` at `92b16f1`, in its own worktree,
+  and released the branch for review. No other editor was active on it.
+- **Completed** — the login page is a split screen: the sign-in form on the
+  left and an event photograph with the "Bring people together." message on
+  the right (hidden below the `lg` breakpoint). The photo is served from
+  `public/auth/` as WebP. At the owner's direction LinkedIn sign-in is removed
+  from login, sign-up and `AuthContext`, and `LinkedInButton` is deleted;
+  Google is the only social sign-in. LinkedIn profile-link fields are
+  unchanged. Sign-in, invitation and organizer sign-up behaviour is unchanged.
+- **Verification** — TypeScript and a production build pass. The page was
+  checked in a browser at 1440×900 and 390px against a placeholder Supabase
+  URL. Sign-in itself and the unit and browser suites were not run.
+- **Delivery state** — committed and pushed in a draft PR to `development`.
+  Not merged or deployed. No migration.
+- **Exact next action** — review. Disabling the LinkedIn provider in the
+  hosted Supabase project is a separate owner action.

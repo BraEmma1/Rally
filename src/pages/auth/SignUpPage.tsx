@@ -6,10 +6,9 @@ import { useAuth } from '@/context/AuthContext'
 import { Button } from '@/components/ui/Button'
 import { Input, Label } from '@/components/ui/Input'
 import { GoogleButton } from '@/components/ui/GoogleButton'
-import { LinkedInButton } from '@/components/ui/LinkedInButton'
 
 export default function SignUpPage() {
-  const { signUp, signInWithGoogle, signInWithLinkedIn } = useAuth()
+  const { signUp, signInWithGoogle } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
   // Invitation id from an organization-invitation email link, carried through
@@ -36,8 +35,6 @@ export default function SignUpPage() {
   const [showPassword, setShowPassword] = useState(false)
   const [googleLoading, setGoogleLoading] = useState(false)
   const [googleError, setGoogleError] = useState<string | null>(null)
-  const [linkedinLoading, setLinkedinLoading] = useState(false)
-  const [linkedinError, setLinkedinError] = useState<string | null>(null)
   const [confirmationSent, setConfirmationSent] = useState(false)
 
   async function handleSubmit(e: FormEvent) {
@@ -80,16 +77,6 @@ export default function SignUpPage() {
     if (googleError) {
       setGoogleError(googleError)
       setGoogleLoading(false)
-    }
-  }
-
-  async function handleLinkedIn() {
-    setLinkedinError(null)
-    setLinkedinLoading(true)
-    const { error: linkedinError } = await signInWithLinkedIn()
-    if (linkedinError) {
-      setLinkedinError(linkedinError)
-      setLinkedinLoading(false)
     }
   }
 
@@ -189,15 +176,14 @@ export default function SignUpPage() {
             </div>
           )}
 
-          {/* Google and LinkedIn cannot carry an account type, so they would
-              create an attendee. They are not offered for organizer sign-up. */}
+          {/* Google cannot carry an account type, so it would create an
+              attendee. It is not offered for organizer sign-up. */}
           {!isOrganizer && (
             <>
               <GoogleButton onClick={handleGoogle} loading={googleLoading} />
-              <LinkedInButton onClick={handleLinkedIn} loading={linkedinLoading} />
-              {(googleError || linkedinError) && (
+              {googleError && (
                 <div className="rounded-md bg-error-50 px-3 py-2 text-sm text-error-700">
-                  {googleError || linkedinError}
+                  {googleError}
                 </div>
               )}
 

@@ -55,7 +55,7 @@ per-deployment and other per-branch preview URLs (deployment hosts look like
 `https://rally-dev-ivory.vercel.app` only if this project is the one place rally-dev is used,
 otherwise leave it and rely on the redirect list.
 
-Google and LinkedIn sign-in additionally need the provider consoles to allow the Supabase
+Google sign-in additionally needs the Google console to allow the Supabase
 callback (`https://pvmwouvewphbyfiblksz.supabase.co/auth/v1/callback`), which is unchanged.
 
 ## Deployment Protection
